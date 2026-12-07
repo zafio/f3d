@@ -2,6 +2,7 @@
 
 #include "F3DDefaultLogo.h"
 #include "F3DFontBuffer.h"
+#include "F3DFileBrowser.h"
 #include "F3DStyle.h"
 #include "F3DUtils.h"
 #include "vtkF3DImguiConsole.h"
@@ -23,7 +24,9 @@
 #include <vtkOpenGLState.h>
 #include <vtkOpenGLVertexArrayObject.h>
 #include <vtkPNGReader.h>
+#include <vtkInteractorObserver.h>
 #include <vtkRenderWindowInteractor.h>
+#include <vtkStringArray.h>
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 #include <vtkShader.h>
@@ -234,6 +237,8 @@ struct vtkF3DImguiActor::Internals
     {
       ImGuiIO& io = ImGui::GetIO();
 
+      this->FileBrowser.ReleaseGraphicsResources(renWin);
+
       if (this->LogoTexture)
       {
         this->LogoTexture->ReleaseGraphicsResources(renWin);
@@ -378,27 +383,33 @@ struct vtkF3DImguiActor::Internals
 
         // Activate texture and set uniforms per draw command:
         vtkTextureObject* texObj = reinterpret_cast<vtkTextureObject*>(cmd->GetTexID());
-        texObj->Activate();
-        this->Program->SetUniform2f("Scale", scale);
-        this->Program->SetUniform2f("Shift", shift);
-        this->Program->SetUniformi("Texture", texObj->GetTextureUnit());
-
-        // Project scissor/clipping rectangles into framebuffer space
-        const ImVec2 clipMin(
-          (cmd->ClipRect.x - clipOff.x) * clipScale.x, (cmd->ClipRect.y - clipOff.y) * clipScale.y);
-        const ImVec2 clipMax(
-          (cmd->ClipRect.z - clipOff.x) * clipScale.x, (cmd->ClipRect.w - clipOff.y) * clipScale.y);
-        if (clipMax.x > clipMin.x && clipMax.y > clipMin.y)
+        if (texObj)
         {
-          // Apply scissor/clipping rectangle (Y is inverted in OpenGL)
-          const float fbHeight = drawData->DisplaySize.y * drawData->FramebufferScale.y;
-          state->vtkglScissor(static_cast<GLint>(clipMin.x),
-            static_cast<GLint>(fbHeight - clipMax.y), static_cast<GLsizei>(clipMax.x - clipMin.x),
-            static_cast<GLsizei>(clipMax.y - clipMin.y));
+          texObj->Activate();
+          this->Program->SetUniform2f("Scale", scale);
+          this->Program->SetUniform2f("Shift", shift);
+          this->Program->SetUniformi("Texture", texObj->GetTextureUnit());
 
-          glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(cmd->ElemCount),
-            sizeof(ImDrawIdx) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-            reinterpret_cast<void*>(cmd->IdxOffset * sizeof(ImDrawIdx)));
+          // Project scissor/clipping rectangles into framebuffer space
+          const ImVec2 clipMin((cmd->ClipRect.x - clipOff.x) * clipScale.x,
+            (cmd->ClipRect.y - clipOff.y) * clipScale.y);
+          const ImVec2 clipMax((cmd->ClipRect.z - clipOff.x) * clipScale.x,
+            (cmd->ClipRect.w - clipOff.y) * clipScale.y);
+          if (clipMax.x > clipMin.x && clipMax.y > clipMin.y)
+          {
+            // Apply scissor/clipping rectangle (Y is inverted in OpenGL)
+            const float fbHeight = drawData->DisplaySize.y * drawData->FramebufferScale.y;
+            state->vtkglScissor(static_cast<GLint>(clipMin.x),
+              static_cast<GLint>(fbHeight - clipMax.y),
+              static_cast<GLsizei>(clipMax.x - clipMin.x),
+              static_cast<GLsizei>(clipMax.y - clipMin.y));
+
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(cmd->ElemCount),
+              sizeof(ImDrawIdx) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+              reinterpret_cast<void*>(cmd->IdxOffset * sizeof(ImDrawIdx)));
+          }
+
+          texObj->Deactivate();
         }
       }
     }
@@ -406,8 +417,6 @@ struct vtkF3DImguiActor::Internals
     this->VertexArray->Release();
     this->VertexBuffer->Release();
     this->IndexBuffer->Release();
-
-    this->LogoTexture->Deactivate();
   }
 
   vtkSmartPointer<vtkOpenGLVertexArrayObject> VertexArray;
@@ -428,6 +437,7 @@ struct vtkF3DImguiActor::Internals
   float CheatSheetWidth = 0.f;
   std::map<std::string, ImFont*> ExtraFonts;
   std::string ClipboardText;
+  F3DFileBrowser FileBrowser;
 };
 
 namespace
@@ -599,7 +609,7 @@ void vtkF3DImguiActor::RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin)
   constexpr float margin = F3DStyle::GetDefaultMargin();
   const float winHeight = viewport->WorkSize.y - 2.0f * margin;
 
-  float posX = margin;
+  float posX = margin + this->Pimpl->FileBrowser.GetOccupiedWidth();
 
   if (this->CheatSheetVisible)
   {
@@ -1024,7 +1034,7 @@ void vtkF3DImguiActor::RenderCheatSheet()
 
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
 
-  ::SetupNextWindow(ImVec2(margin, winTop),
+  ::SetupNextWindow(ImVec2(margin + this->Pimpl->FileBrowser.GetOccupiedWidth(), winTop),
     ImVec2(
       this->Pimpl->CheatSheetWidth, std::min(viewport->WorkSize.y - (2 * margin), textHeight)));
   ImGuiStyle& style = ImGui::GetStyle();
@@ -1552,7 +1562,7 @@ void vtkF3DImguiActor::RenderNotifications(double currentTime)
     const float slideUpFactor = std::clamp((currentTime - startTime) / slideUpTime, 0.0, 1.0);
     yOffset += slideUpFactor * (windowHeight + margin);
 
-    ImVec2 position(margin, viewport->WorkSize.y - yOffset);
+    ImVec2 position(margin + this->Pimpl->FileBrowser.GetOccupiedWidth(), viewport->WorkSize.y - yOffset);
     ::SetupNextWindow(position, ImVec2(windowWidth, windowHeight));
 
     // Render each notification in separated window
@@ -1627,4 +1637,27 @@ void vtkF3DImguiActor::RenderBadge(const std::string& text, float alpha)
 
   // Advance layout cursor
   ImGui::Dummy(badgeSize);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::SetActiveFilePath(const std::string& filePath)
+{
+  this->Pimpl->FileBrowser.SetActiveFilePath(filePath);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
+{
+  const std::string selectedFile = this->Pimpl->FileBrowser.Render(
+    renWin, this->BackdropColor.data(), this->BackdropOpacity, this->FontScale);
+  if (!selectedFile.empty() && renWin)
+  {
+    vtkRenderWindowInteractor* rwi = renWin->GetInteractor();
+    if (rwi && rwi->GetInteractorStyle())
+    {
+      vtkNew<vtkStringArray> files;
+      files->InsertNextValue(selectedFile);
+      rwi->GetInteractorStyle()->InvokeEvent(vtkF3DUserEvents::DropFilesEvent, files.Get());
+    }
+  }
 }

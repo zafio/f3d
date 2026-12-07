@@ -61,6 +61,9 @@ protected:
 
   std::shared_ptr<vtkOpenGLQuadHelper> QuadHelper;
 
+  bool HasValidSceneTexture = false;
+  int CachedSize[2] = { 0, 0 };
+
 private:
   vtkF3DOverlayRenderPass() = default;
   ~vtkF3DOverlayRenderPass() override = default;

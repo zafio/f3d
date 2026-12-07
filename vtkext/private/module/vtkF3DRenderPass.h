@@ -48,6 +48,7 @@ public:
   vtkSetMacro(UseSSAOPass, bool);
   vtkSetMacro(UseBlurBackground, bool);
   vtkSetMacro(ForceOpaqueBackground, bool);
+  vtkSetMacro(UseHighDynamicRange, bool);
   vtkSetVector6Macro(Bounds, double);
   vtkSetMacro(CircleOfConfusionRadius, double);
   vtkSetMacro(RenderReflection, bool);
@@ -89,6 +90,7 @@ protected:
   bool UseSSAOPass = false;
   bool UseBlurBackground = false;
   bool ForceOpaqueBackground = false;
+  bool UseHighDynamicRange = false;
   bool RenderReflection = false;
   bool XRMode = false;
   bool RenderShadows = false;

@@ -540,6 +540,9 @@ void vtkF3DRenderer::ConfigureRenderPasses()
   newPass->SetUseBlurBackground(this->UseBlurBackground);
   newPass->SetCircleOfConfusionRadius(this->CircleOfConfusionRadius);
   newPass->SetForceOpaqueBackground(this->HDRISkyboxVisible);
+  newPass->SetUseHighDynamicRange(this->UseToneMappingPass ||
+    this->CurrentRenderingMode == RenderingMode::OSPRAY ||
+    this->CurrentRenderingMode == RenderingMode::ANARI);
   newPass->SetArmatureVisible(this->ArmatureVisible);
   newPass->SetRenderReflection(this->GridVisible && this->GridReflection > 0.0);
   newPass->SetXRMode(this->UseXR);
@@ -2066,6 +2069,12 @@ void vtkF3DRenderer::SetLightIntensity(const double intensityFactor)
 void vtkF3DRenderer::SetFilenameInfo(const std::string& info)
 {
   this->UIActor->SetFileName(info);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetActiveFilePath(const std::string& path)
+{
+  this->UIActor->SetActiveFilePath(path);
 }
 
 //----------------------------------------------------------------------------

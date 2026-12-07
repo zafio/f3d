@@ -1,7 +1,10 @@
 #include "vtkF3DOverlayRenderPass.h"
 
+#include "vtkF3DRenderPass.h"
+
 #include <vtkCameraPass.h>
 #include <vtkDefaultPass.h>
+#include <vtkInformation.h>
 #include <vtkObjectFactory.h>
 #include <vtkOpenGLError.h>
 #include <vtkOpenGLFramebufferObject.h>
@@ -24,7 +27,6 @@ void vtkF3DOverlayRenderPass::Render(const vtkRenderState* s)
   this->Initialize(s);
 
   double bgColor[3];
-
   vtkRenderer* r = s->GetRenderer();
   r->GetBackground(bgColor);
 
@@ -36,8 +38,8 @@ void vtkF3DOverlayRenderPass::Render(const vtkRenderState* s)
   overlayState.SetPropArrayAndCount(
     this->OverlayProps.data(), static_cast<int>(this->OverlayProps.size()));
   overlayState.SetFrameBuffer(s->GetFrameBuffer());
-
   this->OverlayPass->Render(&overlayState);
+
   r->SetBackground(bgColor);
 
   this->CompositeOverlay(s);
@@ -47,6 +49,9 @@ void vtkF3DOverlayRenderPass::Render(const vtkRenderState* s)
 void vtkF3DOverlayRenderPass::ReleaseGraphicsResources(vtkWindow* w)
 {
   this->Superclass::ReleaseGraphicsResources(w);
+  this->HasValidSceneTexture = false;
+  this->CachedSize[0] = 0;
+  this->CachedSize[1] = 0;
 
   if (this->QuadHelper)
   {
@@ -55,14 +60,17 @@ void vtkF3DOverlayRenderPass::ReleaseGraphicsResources(vtkWindow* w)
   if (this->OverlayPass)
   {
     this->OverlayPass->ReleaseGraphicsResources(w);
+    this->OverlayPass = nullptr;
   }
   if (this->FrameBufferObject)
   {
     this->FrameBufferObject->ReleaseGraphicsResources(w);
+    this->FrameBufferObject = nullptr;
   }
   if (this->ColorTexture)
   {
     this->ColorTexture->ReleaseGraphicsResources(w);
+    this->ColorTexture = nullptr;
   }
 }
 
@@ -82,22 +90,19 @@ void vtkF3DOverlayRenderPass::Initialize(const vtkRenderState* s)
     }
   }
 
-  // clear the frame buffers instead of releasing all resources
-  if (this->OverlayPass)
+  // Reuse the persistent overlay framebuffer pass across frames instead of destroying
+  // and reallocating OpenGL FBOs/textures on every single frame (prevents GPU pipeline
+  // stalls on older GPUs such as NVIDIA GT 630).
+  if (!this->OverlayPass)
   {
-    this->OverlayPass->ReleaseGraphicsResources(s->GetRenderer()->GetRenderWindow());
-  }
-  if (this->FrameBufferObject)
-  {
-    this->FrameBufferObject->ReleaseGraphicsResources(s->GetRenderer()->GetRenderWindow());
-  }
+    const vtkNew<vtkDefaultPass> overlayP;
+    vtkNew<vtkCameraPass> overlayCamP;
+    overlayCamP->SetDelegatePass(overlayP);
 
-  const vtkNew<vtkDefaultPass> overlayP;
-  vtkNew<vtkCameraPass> overlayCamP;
-  overlayCamP->SetDelegatePass(overlayP);
-
-  this->OverlayPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
-  this->OverlayPass->SetDelegatePass(overlayCamP);
+    this->OverlayPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
+    this->OverlayPass->SetDepthFormat(vtkTextureObject::Fixed24);
+    this->OverlayPass->SetDelegatePass(overlayCamP);
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -110,7 +115,6 @@ void vtkF3DOverlayRenderPass::CompositeOverlay(const vtkRenderState* s)
   vtkRenderer* r = s->GetRenderer();
   vtkOpenGLRenderWindow* renWin = static_cast<vtkOpenGLRenderWindow*>(r->GetRenderWindow());
   vtkOpenGLState* ostate = renWin->GetState();
-
   const vtkOpenGLState::ScopedglEnableDisable bsaver(ostate, GL_BLEND);
   const vtkOpenGLState::ScopedglEnableDisable dsaver(ostate, GL_DEPTH_TEST);
 
@@ -130,8 +134,14 @@ void vtkF3DOverlayRenderPass::CompositeOverlay(const vtkRenderState* s)
     this->ColorTexture->SetWrapS(vtkTextureObject::ClampToEdge);
     this->ColorTexture->SetWrapT(vtkTextureObject::ClampToEdge);
     this->ColorTexture->Allocate2D(size[0], size[1], 4, VTK_UNSIGNED_CHAR);
+    this->HasValidSceneTexture = false;
   }
-  this->ColorTexture->Resize(size[0], size[1]);
+
+  if (this->CachedSize[0] != size[0] || this->CachedSize[1] != size[1])
+  {
+    this->ColorTexture->Resize(size[0], size[1]);
+    this->HasValidSceneTexture = false;
+  }
 
   if (this->FrameBufferObject == nullptr)
   {
@@ -139,59 +149,76 @@ void vtkF3DOverlayRenderPass::CompositeOverlay(const vtkRenderState* s)
     this->FrameBufferObject->SetContext(renWin);
   }
 
-  renWin->GetState()->PushFramebufferBindings();
-  this->RenderDelegate(
-    s, size[0], size[1], size[0], size[1], this->FrameBufferObject, this->ColorTexture);
-  renWin->GetState()->PopFramebufferBindings();
+  vtkInformation* info = r->GetInformation();
+  const bool uiOnly = info && info->Has(vtkF3DRenderPass::RENDER_UI_ONLY());
+
+  // When rendering UI-only frames (e.g. idle event loop ticks or hovering/scrolling the
+  // sidebar), reuse the cached scene ColorTexture instead of re-running all post-process
+  // passes every frame.
+  if (!uiOnly || !this->HasValidSceneTexture)
+  {
+    renWin->GetState()->PushFramebufferBindings();
+    this->RenderDelegate(
+      s, size[0], size[1], size[0], size[1], this->FrameBufferObject, this->ColorTexture);
+    renWin->GetState()->PopFramebufferBindings();
+    this->CachedSize[0] = size[0];
+    this->CachedSize[1] = size[1];
+    this->HasValidSceneTexture = true;
+  }
 
   if (!this->QuadHelper)
   {
     std::string FSSource = vtkOpenGLRenderUtilities::GetFullScreenQuadFragmentShaderTemplate();
-
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Decl",
-      "uniform sampler2D texScene;\n"
-      "uniform sampler2D texOverlay;\n"
-      "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }\n"
-      "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }\n"
+      "uniform sampler2D texScene;
+"
+      "uniform sampler2D texOverlay;
+"
+      "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }
+"
+      "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }
+"
       "//VTK::FSQ::Decl");
 
-    // the overlay is alpha premultiplied, we need to divide it, then
-    // convert to linear space, and finally premultiply back by the alpha value
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  vec4 ovlSample = texture(texOverlay, texCoord);\n"
-      "  if (ovlSample.a > 0.0)\n"
-      "    ovlSample.rgb = toLinear(ovlSample.rgb / ovlSample.a);\n"
-      "  ovlSample.rgb *= ovlSample.a;\n"
-      "//VTK::FSQ::Impl");
-
-    // the scene texture is not alpha premultiplied, so it should not be divided
-    vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  vec4 sceneSample = texture(texScene, texCoord);\n"
-      "  vec3 initialSceneColor = sceneSample.rgb;\n"
-      "  sceneSample.rgb = toLinear(sceneSample.rgb);\n"
-      "  sceneSample.rgb *= sceneSample.a;\n"
-      "//VTK::FSQ::Impl");
-
-    // blend overlay frame with current frame
-    vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  sceneSample.rgb = (1.0 - ovlSample.a) * sceneSample.rgb + ovlSample.rgb;\n"
-      "  sceneSample.a = (1.0 - ovlSample.a) * sceneSample.a + ovlSample.a;\n"
-      "//VTK::FSQ::Impl");
-
-    // divide by alpha and convert back to sRGB
-    // we shouldn't premultiply by alpha again here because the OpenGL blending
-    // function is expecting the source fragment not premultiplied
-    vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  if (sceneSample.a > 0.0)\n"
-      "    sceneSample.rgb = sceneSample.rgb / sceneSample.a;\n"
-      "  sceneSample.rgb = toSRGB(sceneSample.rgb);\n"
-      "//VTK::FSQ::Impl");
-
-    // mix the sRGB result with the original render to add the background back in
-    vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  sceneSample.rgb = (1.0 - sceneSample.a) * initialSceneColor + sceneSample.a * "
-      "sceneSample.rgb;\n"
-      "  gl_FragData[0] = sceneSample;\n"
+      "  vec4 ovlSample = texture(texOverlay, texCoord);
+"
+      "  vec4 sceneSample = texture(texScene, texCoord);
+"
+      "  if (ovlSample.a <= 0.0001)
+"
+      "  {
+"
+      "    gl_FragData[0] = sceneSample;
+"
+      "  }
+"
+      "  else
+"
+      "  {
+"
+      "    ovlSample.rgb = toLinear(ovlSample.rgb / ovlSample.a) * ovlSample.a;
+"
+      "    vec3 initialSceneColor = sceneSample.rgb;
+"
+      "    sceneSample.rgb = toLinear(sceneSample.rgb) * sceneSample.a;
+"
+      "    sceneSample.rgb = (1.0 - ovlSample.a) * sceneSample.rgb + ovlSample.rgb;
+"
+      "    sceneSample.a = (1.0 - ovlSample.a) * sceneSample.a + ovlSample.a;
+"
+      "    if (sceneSample.a > 0.0)
+"
+      "      sceneSample.rgb = sceneSample.rgb / sceneSample.a;
+"
+      "    sceneSample.rgb = toSRGB(sceneSample.rgb);
+"
+      "    sceneSample.rgb = (1.0 - sceneSample.a) * initialSceneColor + sceneSample.a * sceneSample.rgb;
+"
+      "    gl_FragData[0] = sceneSample;
+"
+      "  }
+"
       "//VTK::FSQ::Impl");
 
     this->QuadHelper =

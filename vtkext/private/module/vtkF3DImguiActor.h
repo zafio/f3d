@@ -36,6 +36,11 @@ public:
    */
   void SetDeltaTime(double time) override;
 
+  /**
+   * Forward active full file path to the interactive file browser
+   */
+  void SetActiveFilePath(const std::string& filePath) override;
+
 protected:
   vtkF3DImguiActor();
   ~vtkF3DImguiActor() override;
@@ -65,6 +70,11 @@ private:
    * Render the scene hierarchy UI widget
    */
   void RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin) override;
+
+  /**
+   * Render the left-side directory browser panel
+   */
+  void RenderFileBrowser(vtkOpenGLRenderWindow* renWin) override;
 
   /**
    * Render the filename UI widget

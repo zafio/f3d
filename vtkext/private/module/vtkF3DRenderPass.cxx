@@ -182,35 +182,39 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
 
   this->ReleaseGraphicsResources(glRenderer->GetRenderWindow());
 
-  // background pass, setup framebuffer, clear and draw skybox
-  this->BackgroundPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
-  this->BackgroundPass->SetColorFormat(vtkTextureObject::Float16);
-
-  if (this->UseBlurBackground)
+  // background pass, only allocate when a skybox background is active
+  if (this->ForceOpaqueBackground)
   {
-    vtkNew<vtkF3DHexagonalBokehBlurPass> blur;
-    blur->SetCircleOfConfusionRadius(this->CircleOfConfusionRadius);
-    this->BackgroundPass->SetDelegatePass(blur);
+    this->BackgroundPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
+    this->BackgroundPass->SetColorFormat(vtkTextureObject::Float16);
+    this->BackgroundPass->SetDepthFormat(vtkTextureObject::Fixed24);
+    if (this->UseBlurBackground)
+    {
+      vtkNew<vtkF3DHexagonalBokehBlurPass> blur;
+      blur->SetCircleOfConfusionRadius(this->CircleOfConfusionRadius);
+      this->BackgroundPass->SetDelegatePass(blur);
+    }
+    else
+    {
+      const vtkNew<vtkOpaquePass> bgP;
+      vtkNew<vtkCameraPass> bgCamP;
+      bgCamP->SetDelegatePass(bgP);
+      this->BackgroundPass->SetDelegatePass(bgCamP);
+    }
   }
   else
   {
-    const vtkNew<vtkOpaquePass> bgP;
-    vtkNew<vtkCameraPass> bgCamP;
-    bgCamP->SetDelegatePass(bgP);
-    this->BackgroundPass->SetDelegatePass(bgCamP);
+    this->BackgroundPass = nullptr;
   }
 
-  // main pass
+  // main pass: use Fixed8 (4 B/px) when HDR/tone-mapping is disabled, or Float16 (8 B/px)
+  // when enabled, instead of Float32 (16 B/px), drastically reducing VRAM bandwidth on older GPUs.
   this->MainPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
-  this->MainPass->SetColorFormat(vtkTextureObject::Float32);
+  this->MainPass->SetColorFormat(
+    this->UseHighDynamicRange ? vtkTextureObject::Float16 : vtkTextureObject::Fixed8);
 
-  // Needed because VTK can pick the wrong format with certain drivers
-#ifdef F3D_USE_GLES
-  // Fixed32 not supported on GLES
+  // Use native 24-bit hardware depth buffer (avoids 32F depth overhead on legacy GPUs)
   this->MainPass->SetDepthFormat(vtkTextureObject::Fixed24);
-#else
-  this->MainPass->SetDepthFormat(vtkTextureObject::Fixed32);
-#endif
 
 #if F3D_MODULE_RAYTRACING
   if (this->UseRaytracing)
@@ -354,10 +358,18 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
       this->MainPass->SetDelegatePass(mainSequencePass);
     }
 
-    // reflection baking pass, same as main pass but with reflected camera
-    this->BakeReflectionPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
-    this->BakeReflectionPass->SetColorFormat(vtkTextureObject::Float16);
-    this->BakeReflectionPass->SetDelegatePass(camP);
+    // reflection baking pass, only allocate when reflections are actually enabled
+    if (this->RenderReflection)
+    {
+      this->BakeReflectionPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
+      this->BakeReflectionPass->SetColorFormat(vtkTextureObject::Float16);
+      this->BakeReflectionPass->SetDepthFormat(vtkTextureObject::Fixed24);
+      this->BakeReflectionPass->SetDelegatePass(camP);
+    }
+    else
+    {
+      this->BakeReflectionPass = nullptr;
+    }
 
     for (int i = 0; i < s->GetPropArrayCount(); i++)
     {
@@ -368,13 +380,16 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
           vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper());
         if (gridMapper)
         {
-          gridMapper->SetReflectionColorTexture(this->BakeReflectionPass->GetColorTexture());
-          gridMapper->SetReflectionDepthTexture(this->BakeReflectionPass->GetDepthTexture());
+          gridMapper->SetReflectionColorTexture(
+            this->BakeReflectionPass ? this->BakeReflectionPass->GetColorTexture() : nullptr);
+          gridMapper->SetReflectionDepthTexture(
+            this->BakeReflectionPass ? this->BakeReflectionPass->GetDepthTexture() : nullptr);
         }
       }
     }
   }
 
+  if (this->ArmatureVisible)
   {
     const vtkNew<vtkLightsPass> lightsP;
     const vtkNew<vtkOpaquePass> opaqueP;
@@ -394,14 +409,11 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
 
     this->MainOnTopPass = vtkSmartPointer<vtkF3DPreserveCameraFramebufferPass>::New();
     this->MainOnTopPass->SetDelegatePass(camP);
-
-    // Needed because VTK can pick the wrong format with certain drivers
-#ifdef F3D_USE_GLES
-    // Fixed32 not supported on GLES
     this->MainOnTopPass->SetDepthFormat(vtkTextureObject::Fixed24);
-#else
-    this->MainOnTopPass->SetDepthFormat(vtkTextureObject::Fixed32);
-#endif
+  }
+  else
+  {
+    this->MainOnTopPass = nullptr;
   }
 
   this->InitializeTime = this->GetMTime();
@@ -505,12 +517,15 @@ void vtkF3DRenderPass::Render(const vtkRenderState* s)
 
   if (!uiOnly)
   {
-    vtkRenderState backgroundState(s->GetRenderer());
-    backgroundState.SetPropArrayAndCount(
-      this->BackgroundProps.data(), static_cast<int>(this->BackgroundProps.size()));
-    backgroundState.SetFrameBuffer(s->GetFrameBuffer());
+    if (this->BackgroundPass)
+    {
+      vtkRenderState backgroundState(s->GetRenderer());
+      backgroundState.SetPropArrayAndCount(
+        this->BackgroundProps.data(), static_cast<int>(this->BackgroundProps.size()));
+      backgroundState.SetFrameBuffer(s->GetFrameBuffer());
 
-    this->BackgroundPass->Render(&backgroundState);
+      this->BackgroundPass->Render(&backgroundState);
+    }
 
     // the reflection result is used in the main pass so it must be rendered before
     const vtkF3DRenderer* renderer = vtkF3DRenderer::SafeDownCast(r);
@@ -519,7 +534,7 @@ void vtkF3DRenderPass::Render(const vtkRenderState* s)
     if (!this->UseRaytracing)
 #endif
     {
-      if (this->RenderReflection && renderer != nullptr)
+      if (this->RenderReflection && this->BakeReflectionPass && renderer != nullptr)
       {
         vtkRenderState reflState(s->GetRenderer());
         reflState.SetPropArrayAndCount(
@@ -550,12 +565,15 @@ void vtkF3DRenderPass::Render(const vtkRenderState* s)
 
     this->MainPass->Render(&mainState);
 
-    vtkRenderState mainOnTopState(s->GetRenderer());
-    mainOnTopState.SetPropArrayAndCount(
-      this->MainOnTopProps.data(), static_cast<int>(this->MainOnTopProps.size()));
-    mainOnTopState.SetFrameBuffer(s->GetFrameBuffer());
+    if (this->MainOnTopPass)
+    {
+      vtkRenderState mainOnTopState(s->GetRenderer());
+      mainOnTopState.SetPropArrayAndCount(
+        this->MainOnTopProps.data(), static_cast<int>(this->MainOnTopProps.size()));
+      mainOnTopState.SetFrameBuffer(s->GetFrameBuffer());
 
-    this->MainOnTopPass->Render(&mainOnTopState);
+      this->MainOnTopPass->Render(&mainOnTopState);
+    }
   }
 
   // restore background color before compositing the layers
@@ -583,62 +601,85 @@ void vtkF3DRenderPass::Blend(const vtkRenderState* s)
     this->BlendQuadHelper = nullptr;
   }
 
+  const bool hasBackground = this->ForceOpaqueBackground && this->BackgroundPass != nullptr;
+  const bool hasOnTop = this->ArmatureVisible && this->MainOnTopPass != nullptr;
+
   if (!this->BlendQuadHelper)
   {
     std::string FSSource = vtkOpenGLRenderUtilities::GetFullScreenQuadFragmentShaderTemplate();
 
     std::stringstream ssDecl;
-    ssDecl << "uniform sampler2D texBackground;\n"
-              "uniform sampler2D texMain;\n"
-              "uniform sampler2D texMainOnTop;\n"
-              "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }\n"
-              "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }\n"
-              "//VTK::FSQ::Decl";
+    ssDecl << "uniform sampler2D texMain;\n";
+    if (hasBackground)
+    {
+      ssDecl << "uniform sampler2D texBackground;\n";
+    }
+    if (hasOnTop)
+    {
+      ssDecl << "uniform sampler2D texMainOnTop;\n";
+    }
+    if (hasBackground || hasOnTop || this->UseRaytracing)
+    {
+      ssDecl << "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }\n"
+                "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }\n";
+    }
+    ssDecl << "//VTK::FSQ::Decl";
 
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Decl", ssDecl.str());
 
     std::stringstream ssImpl;
-
-    ssImpl << "  vec4 mainSample = texture(texMain, texCoord);\n";
-
-    if (!this->UseRaytracing)
+    if (!hasBackground && !hasOnTop && !this->UseRaytracing)
     {
-      // the input color is alpha premultiplied, we need to divide it, then
-      // convert to linear space, and finally premultiply back by the alpha value
-      ssImpl << "  if (mainSample.a > 0.0)\n";
-      ssImpl << "    mainSample.rgb = toLinear(mainSample.rgb / mainSample.a);\n";
-      ssImpl << "  mainSample.rgb *= mainSample.a;\n";
-    }
-
-    // blend main with background
-    if (this->ForceOpaqueBackground)
-    {
-      ssImpl << "  vec3 bgSample = texture(texBackground, texCoord).rgb;\n";
-      ssImpl << "  bgSample = toLinear(bgSample);\n";
-
-      // alpha blending main to opaque background
-      ssImpl << "  vec4 result = vec4((1.0 - mainSample.a) * bgSample + mainSample.rgb, 1.0);\n";
+      // Fast path: skip redundant toLinear/toSRGB pow() round-trip and unused texture fetches
+      ssImpl << "  vec4 result = texture(texMain, texCoord);\n";
+      ssImpl << "  if (result.a > 0.0)\n";
+      ssImpl << "    result.rgb = result.rgb / result.a;\n";
+      ssImpl << "  gl_FragData[0] = result;\n";
     }
     else
     {
-      // the background is fully transparent, skip the blending
-      ssImpl << "  vec4 result = mainSample;\n";
+      ssImpl << "  vec4 mainSample = texture(texMain, texCoord);\n";
+
+      if (!this->UseRaytracing)
+      {
+        // the input color is alpha premultiplied, we need to divide it, then
+        // convert to linear space, and finally premultiply back by the alpha value
+        ssImpl << "  if (mainSample.a > 0.0)\n";
+        ssImpl << "    mainSample.rgb = toLinear(mainSample.rgb / mainSample.a);\n";
+        ssImpl << "  mainSample.rgb *= mainSample.a;\n";
+      }
+
+      // blend main with background
+      if (hasBackground)
+      {
+        ssImpl << "  vec3 bgSample = texture(texBackground, texCoord).rgb;\n";
+        ssImpl << "  bgSample = toLinear(bgSample);\n";
+        // alpha blending main to opaque background
+        ssImpl << "  vec4 result = vec4((1.0 - mainSample.a) * bgSample + mainSample.rgb, 1.0);\n";
+      }
+      else
+      {
+        // the background is fully transparent, skip the blending
+        ssImpl << "  vec4 result = mainSample;\n";
+      }
+
+      // blend "on top"
+      if (hasOnTop)
+      {
+        ssImpl << "  vec4 onTopSample = texture(texMainOnTop, texCoord);\n";
+        ssImpl << "  if (onTopSample.a > 0.0)\n";
+        ssImpl << "    onTopSample.rgb = toLinear(onTopSample.rgb / onTopSample.a);\n";
+        ssImpl << "  onTopSample.rgb *= onTopSample.a;\n";
+        ssImpl << "  result.rgb = (1.0 - onTopSample.a) * result.rgb + onTopSample.rgb;\n";
+        ssImpl << "  result.a = (1.0 - onTopSample.a) * result.a + onTopSample.a;\n";
+      }
+
+      // divide by alpha and convert back to sRGB
+      ssImpl << "  if (result.a > 0.0)\n";
+      ssImpl << "    result.rgb = result.rgb / result.a;\n";
+      ssImpl << "  result.rgb = toSRGB(result.rgb);\n";
+      ssImpl << "  gl_FragData[0] = result;\n";
     }
-
-    // blend "on top"
-    ssImpl << "  vec4 onTopSample = texture(texMainOnTop, texCoord);\n";
-    ssImpl << "  if (onTopSample.a > 0.0)\n";
-    ssImpl << "    onTopSample.rgb = toLinear(onTopSample.rgb / onTopSample.a);\n";
-    ssImpl << "  onTopSample.rgb *= onTopSample.a;\n";
-    ssImpl << "  result.rgb = (1.0 - onTopSample.a) * result.rgb + onTopSample.rgb;\n";
-    ssImpl << "  result.a = (1.0 - onTopSample.a) * result.a + onTopSample.a;\n";
-
-    // divide by alpha and convert back to sRGB, premultiply again
-    ssImpl << "  if (result.a > 0.0)\n";
-    ssImpl << "    result.rgb = result.rgb / result.a;\n";
-    ssImpl << "  result.rgb = toSRGB(result.rgb);\n";
-
-    ssImpl << "  gl_FragData[0] = result;\n";
 
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl", ssImpl.str());
 
@@ -658,27 +699,40 @@ void vtkF3DRenderPass::Blend(const vtkRenderState* s)
     return;
   }
 
-  this->BackgroundPass->GetColorTexture()->SetWrapS(vtkTextureObject::ClampToEdge);
-  this->BackgroundPass->GetColorTexture()->SetWrapT(vtkTextureObject::ClampToEdge);
+  if (hasBackground)
+  {
+    this->BackgroundPass->GetColorTexture()->SetWrapS(vtkTextureObject::ClampToEdge);
+    this->BackgroundPass->GetColorTexture()->SetWrapT(vtkTextureObject::ClampToEdge);
+    this->BackgroundPass->GetColorTexture()->Activate();
+    this->BlendQuadHelper->Program->SetUniformi(
+      "texBackground", this->BackgroundPass->GetColorTexture()->GetTextureUnit());
+  }
 
-  this->BackgroundPass->GetColorTexture()->Activate();
   this->MainPass->GetColorTexture()->Activate();
-  this->MainOnTopPass->GetColorTexture()->Activate();
-  this->BlendQuadHelper->Program->SetUniformi(
-    "texBackground", this->BackgroundPass->GetColorTexture()->GetTextureUnit());
   this->BlendQuadHelper->Program->SetUniformi(
     "texMain", this->MainPass->GetColorTexture()->GetTextureUnit());
-  this->BlendQuadHelper->Program->SetUniformi(
-    "texMainOnTop", this->MainOnTopPass->GetColorTexture()->GetTextureUnit());
+
+  if (hasOnTop)
+  {
+    this->MainOnTopPass->GetColorTexture()->Activate();
+    this->BlendQuadHelper->Program->SetUniformi(
+      "texMainOnTop", this->MainOnTopPass->GetColorTexture()->GetTextureUnit());
+  }
 
   ostate->vtkglDisable(GL_BLEND);
   ostate->vtkglDisable(GL_DEPTH_TEST);
 
   this->BlendQuadHelper->Render();
 
-  this->BackgroundPass->GetColorTexture()->Deactivate();
+  if (hasBackground)
+  {
+    this->BackgroundPass->GetColorTexture()->Deactivate();
+  }
   this->MainPass->GetColorTexture()->Deactivate();
-  this->MainOnTopPass->GetColorTexture()->Deactivate();
+  if (hasOnTop)
+  {
+    this->MainOnTopPass->GetColorTexture()->Deactivate();
+  }
 }
 
 // ----------------------------------------------------------------------------

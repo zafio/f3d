@@ -411,6 +411,10 @@ scene& scene_impl::add(const std::vector<fs::path>& filePaths)
     importers.emplace_back(filePath.filename().string(), importer);
 
     this->Internals->AddedFiles.emplace_back(filePath);
+    if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+    {
+      ren->SetActiveFilePath(filePath.string());
+    }
   }
 
   log::debug("\nLoading files: ");

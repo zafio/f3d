@@ -105,6 +105,13 @@ public:
   void SetFileName(const std::string& filename);
 
   /**
+   * Set the active full file path (used by the interactive file browser)
+   */
+  virtual void SetActiveFilePath(const std::string&)
+  {
+  }
+
+  /**
    * Set the HDRI filename visibility
    * False by default
    */
@@ -313,6 +320,13 @@ protected:
    * Render the scene hierarchy UI widget
    */
   virtual void RenderSceneHierarchy(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
+   * Render the left-side directory browser with thumbnails
+   */
+  virtual void RenderFileBrowser(vtkOpenGLRenderWindow*)
   {
   }
 

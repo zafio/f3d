@@ -2,19 +2,19 @@
   {
     "options": {
       "axis": true,
-      "tone-mapping": true,
+      "tone-mapping": false,
       "grid": true,
-      "grid-reflection": 0.5,
+      "grid-reflection": 0,
       "loading-progress": true,
-      "anti-aliasing": "fxaa",
+      "anti-aliasing": "none",
       "filename": true,
       "hdri-filename": true,
       "camera-direction": "-1,-0.5,-1",
-      "hdri-ambient": true,
-      "blending": "ddp",
+      "hdri-ambient": false,
+      "blending": "none",
       "animation-progress": "advanced",
       "remove-empty-file-groups": true,
-      "dpi-aware": true,
+      "dpi-aware": false,
       "notifications": true
     }
   }

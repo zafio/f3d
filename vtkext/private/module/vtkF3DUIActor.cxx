@@ -299,6 +299,7 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
     {
       this->RenderSceneHierarchy(renWin);
     }
+    this->RenderFileBrowser(renWin);
   }
 
   if (this->ConsoleBadgeEnabled)

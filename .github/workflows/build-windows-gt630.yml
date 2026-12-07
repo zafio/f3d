@@ -1,0 +1,83 @@
+name: Build Windows Portable (GT630 + File Browser)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master, main ]
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-2022
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: 3.5
+
+    steps:
+      - name: Checkout Fork
+        uses: actions/checkout@v4
+        with:
+          path: source
+          fetch-depth: 1
+          lfs: false
+
+      - name: Install Minimal VTK Dependencies
+        uses: ./source/.github/actions/vtk-dependencies
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+          optdeps_label: no-optdeps
+
+      - name: Install VTK (Cached)
+        uses: ./source/.github/actions/vtk-install-dep
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+          vtk_version: v9.7.2
+          optdeps_label: no-optdeps
+
+      - name: Install Assimp (FBX/DAE/3MF/DXF/OFF)
+        uses: ./source/.github/actions/assimp-install-dep
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+
+      - name: Install Draco
+        uses: ./source/.github/actions/draco-install-dep
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+
+      - name: Install WebP
+        uses: ./source/.github/actions/webp-install-dep
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+
+      - name: Configure F3D
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          mkdir -p build install
+          cd build
+          cmake ../source             -Ax64             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_INSTALL_PREFIX:PATH=../install             -DCMAKE_PREFIX_PATH:PATH="$(pwd)/../dependencies/install/"             -DCMAKE_POLICY_DEFAULT_CMP0091=NEW             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL             -DBUILD_SHARED_LIBS=ON             -DBUILD_TESTING=OFF             -DF3D_STRICT_BUILD=OFF             -DF3D_MODULE_UI=ON             -DF3D_MODULE_CLIP=ON             -DF3D_MODULE_DMON=ON             -DF3D_MODULE_TINYFILEDIALOGS=ON             -DF3D_MODULE_WEBP=ON             -DF3D_PLUGIN_BUILD_ASSIMP=ON             -DF3D_PLUGIN_BUILD_DRACO=ON             -DF3D_PLUGIN_BUILD_ALEMBIC=OFF             -DF3D_PLUGIN_BUILD_EXODUS=ON             -DF3D_PLUGIN_BUILD_HDF=OFF             -DF3D_PLUGIN_BUILD_OCCT=OFF             -DF3D_PLUGIN_BUILD_PDAL=OFF             -DF3D_PLUGIN_BUILD_USD=OFF             -DF3D_PLUGIN_BUILD_VDB=OFF             -DF3D_PLUGIN_BUILD_WEBIFC=OFF             -DF3D_MODULE_EXR=OFF             -DF3D_MODULE_FFMPEG=OFF             -DF3D_MODULE_MESHOPT=OFF             -DF3D_MODULE_RAYTRACING=OFF             -DF3D_MODULE_ANARI=OFF             -DF3D_BINDINGS_C=OFF             -DF3D_BINDINGS_PYTHON=OFF             -DF3D_BINDINGS_JAVA=OFF             -DF3D_WINDOWS_BUILD_CONSOLE_APPLICATION=ON
+
+      - name: Build & Install F3D
+        shell: bash
+        working-directory: ${{ github.workspace }}/build
+        run: cmake --build . --parallel 4 --config Release --target install
+
+      - name: Package Portable Windows ZIP
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: |
+          $pkgDir = "F3D-Windows-GT630-x64"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item -Recurse -Force "install\*" $pkgDir
+          if (Test-Path "dependencies\install\bin") {
+            Copy-Item -Force "dependencies\install\bin\*.dll" "$pkgDir\bin\" -ErrorAction SilentlyContinue
+          }
+          if (Test-Path "dependencies\install\lib") {
+            Copy-Item -Force "dependencies\install\lib\*.dll" "$pkgDir\bin\" -ErrorAction SilentlyContinue
+          }
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath "F3D-Windows-GT630-x64.zip" -Force
+
+      - name: Upload Portable Windows Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: F3D-Windows-GT630-x64
+          path: ${{ github.workspace }}/F3D-Windows-GT630-x64.zip
+          retention-days: 30
