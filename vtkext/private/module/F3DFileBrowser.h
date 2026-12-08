@@ -1,6 +1,7 @@
 /**
  * @class   F3DFileBrowser
- * @brief   Left-side ImGui directory browser with built-in disk-cached 3D thumbnails.
+ * @brief   Dockable ImGui directory browser with built-in disk-cached 3D thumbnails,
+ *          favorites, folder drag-and-drop, and Alt+LMB side switching.
  */
 
 #ifndef F3DFileBrowser_h
@@ -32,19 +33,26 @@ public:
   void SetActiveFilePath(const std::string& filePath);
 
   /**
-   * Render the left-side file browser panel and process thumbnail uploads.
-   * Returns a non-empty file path if the user clicked a file to load.
+   * Render the file browser panel and process thumbnail uploads.
+   * Returns a non-empty file or folder path if the user clicked a file or dropped a folder.
+   * Pass suppressHotkeys=true when another modal overlay (such as Ctrl+H palette) is open.
    */
   std::string Render(vtkOpenGLRenderWindow* renWin, const double backdropColor[3],
-    double backdropOpacity, double fontScale);
+    double backdropOpacity, double fontScale, bool suppressHotkeys = false);
 
   /**
-   * Width in pixels currently occupied on the left edge (0 when collapsed).
+   * Width in pixels currently occupied on the left edge (0 when collapsed or docked right).
    */
   float GetOccupiedWidth() const;
 
+  /**
+   * Width in pixels currently occupied on the right edge (0 when collapsed or docked left).
+   */
+  float GetRightOccupiedWidth() const;
+
   bool IsOpen() const;
   void SetOpen(bool open);
+  bool IsDockedRight() const;
 
 private:
   struct Internals;

@@ -41,6 +41,11 @@ public:
    */
   void SetActiveFilePath(const std::string& filePath) override;
 
+  /**
+   * Forward command palette entries to the Ctrl+H overlay
+   */
+  void SetCommandPaletteEntries(const std::vector<CommandPaletteEntry>& entries) override;
+
 protected:
   vtkF3DImguiActor();
   ~vtkF3DImguiActor() override;
@@ -72,9 +77,14 @@ private:
   void RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin) override;
 
   /**
-   * Render the left-side directory browser panel
+   * Render the dockable directory browser panel
    */
   void RenderFileBrowser(vtkOpenGLRenderWindow* renWin) override;
+
+  /**
+   * Render the central Ctrl+H command palette
+   */
+  void RenderCommandPalette() override;
 
   /**
    * Render the filename UI widget

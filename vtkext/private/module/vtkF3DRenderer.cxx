@@ -4595,6 +4595,30 @@ bool vtkF3DRenderer::CheatSheetNeedsUpdate() const
 void vtkF3DRenderer::SetCheatSheetConfigured(bool flag)
 {
   this->CheatSheetConfigured = flag;
+  if (!flag)
+  {
+    this->CommandPaletteConfigured = false;
+  }
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::CommandPaletteNeedsUpdate() const
+{
+  return !this->CommandPaletteConfigured;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ConfigureCommandPalette(
+  const std::vector<vtkF3DUIActor::CommandPaletteEntry>& entries)
+{
+  this->UIActor->SetCommandPaletteEntries(entries);
+  this->CommandPaletteConfigured = true;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetCommandPaletteConfigured(bool flag)
+{
+  this->CommandPaletteConfigured = flag;
 }
 
 //----------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 #include "F3DDefaultLogo.h"
 #include "F3DFontBuffer.h"
+#include "F3DCommandPalette.h"
 #include "F3DFileBrowser.h"
 #include "F3DStyle.h"
 #include "F3DUtils.h"
@@ -438,6 +439,7 @@ struct vtkF3DImguiActor::Internals
   std::map<std::string, ImFont*> ExtraFonts;
   std::string ClipboardText;
   F3DFileBrowser FileBrowser;
+  F3DCommandPalette CommandPalette;
 };
 
 namespace
@@ -895,8 +897,10 @@ void vtkF3DImguiActor::RenderMetaData()
   winSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
   winSize.y += 2.f * ImGui::GetStyle().WindowPadding.y;
 
-  ::SetupNextWindow(ImVec2(viewport->WorkSize.x - winSize.x - margin,
-                      viewport->GetWorkCenter().y - 0.5f * winSize.y),
+  ::SetupNextWindow(
+    ImVec2(viewport->WorkSize.x - this->Pimpl->FileBrowser.GetRightOccupiedWidth() - winSize.x -
+        margin,
+      viewport->GetWorkCenter().y - 0.5f * winSize.y),
     winSize);
   ImGuiStyle& style = ImGui::GetStyle();
   style.Colors[ImGuiCol_WindowBg] = ImVec4(
@@ -1186,14 +1190,15 @@ void vtkF3DImguiActor::RenderFpsCounter()
   winSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
   winSize.y += 2.f * ImGui::GetStyle().WindowPadding.y;
 
-  float posX = viewport->WorkSize.x - winSize.x - margin;
+  const float rightEdge = viewport->WorkSize.x - this->Pimpl->FileBrowser.GetRightOccupiedWidth();
+  float posX = rightEdge - winSize.x - margin;
   if (this->ConsoleBadgeEnabled)
   {
     vtkF3DImguiConsole* console = vtkF3DImguiConsole::SafeDownCast(vtkOutputWindow::GetInstance());
     if (console && console->IsBadgeVisible())
     {
       const ImVec2 badgeSize = console->GetBadgeSize();
-      posX = viewport->WorkSize.x - winSize.x - badgeSize.x - 2.f * margin;
+      posX = rightEdge - winSize.x - badgeSize.x - 2.f * margin;
     }
   }
   ImVec2 position(posX, margin);
@@ -1646,13 +1651,21 @@ void vtkF3DImguiActor::SetActiveFilePath(const std::string& filePath)
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DImguiActor::SetCommandPaletteEntries(
+  const std::vector<CommandPaletteEntry>& entries)
+{
+  this->Pimpl->CommandPalette.SetEntries(entries);
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
 {
-  const std::string selectedFile = this->Pimpl->FileBrowser.Render(
-    renWin, this->BackdropColor.data(), this->BackdropOpacity, this->FontScale);
+  const std::string selectedFile = this->Pimpl->FileBrowser.Render(renWin,
+    this->BackdropColor.data(), this->BackdropOpacity, this->FontScale,
+    this->Pimpl->CommandPalette.IsOpen());
   if (!selectedFile.empty())
   {
-    // Queue file loading via TriggerEvent (CommandBuffer) so interactor_impl::EventLoop
+    // Queue file/folder loading via TriggerEvent (CommandBuffer) so interactor_impl::EventLoop
     // executes add_files on the next tick, safely outside ImGui::NewFrame() and renWin->Render().
     std::string escaped;
     escaped.reserve(selectedFile.size() + 8);
@@ -1665,6 +1678,18 @@ void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
       escaped.push_back(c);
     }
     const std::string command = "add_files \"" + escaped + "\"";
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderCommandPalette()
+{
+  const std::string command = this->Pimpl->CommandPalette.Render(
+    this->BackdropColor.data(), this->BackdropOpacity, this->FontScale);
+  if (!command.empty())
+  {
     vtkOutputWindow::GetInstance()->InvokeEvent(
       vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
   }

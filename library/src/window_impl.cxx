@@ -894,6 +894,11 @@ void window_impl::UpdateDynamicOptions()
     }
     renderer->ConfigureCheatSheet(cheatsheet);
   }
+
+  if (renderer->CommandPaletteNeedsUpdate() && this->Internals->Interactor)
+  {
+    renderer->ConfigureCommandPalette(this->Internals->Interactor->BuildCommandPaletteEntries());
+  }
 }
 
 //----------------------------------------------------------------------------

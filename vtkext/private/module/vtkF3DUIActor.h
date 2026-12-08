@@ -60,6 +60,16 @@ public:
     double stopTime = 0.0;
   };
 
+  struct CommandPaletteEntry
+  {
+    std::string Command;
+    std::string Usage;
+    std::string Description;
+    std::string Group;
+    std::string CurrentBind;
+    bool HasArgsPlaceholder = false;
+  };
+
   /**
    * Initialize the UI actor resources
    */
@@ -171,6 +181,13 @@ public:
    * Empty by default
    */
   void SetCheatSheet(const std::vector<CheatSheetGroup>& cheatsheet);
+
+  /**
+   * Set the entries shown in the Ctrl+H command palette
+   */
+  virtual void SetCommandPaletteEntries(const std::vector<CommandPaletteEntry>&)
+  {
+  }
 
   /**
    * Set the fps counter visibility
@@ -324,9 +341,16 @@ protected:
   }
 
   /**
-   * Render the left-side directory browser with thumbnails
+   * Render the dockable directory browser with thumbnails
    */
   virtual void RenderFileBrowser(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
+   * Render the central Ctrl+H command palette overlay
+   */
+  virtual void RenderCommandPalette()
   {
   }
 

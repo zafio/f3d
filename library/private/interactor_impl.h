@@ -10,6 +10,7 @@
 #define f3d_interactor_impl_h
 
 #include "interactor.h"
+#include "vtkF3DUIActor.h"
 
 #include <memory>
 
@@ -128,6 +129,11 @@ public:
    * Set a command to be run on the next event loop
    */
   void SetCommandBuffer(const char* command);
+
+  /**
+   * Build the full list of commands, options, and current hotkeys for the Ctrl+H command palette.
+   */
+  std::vector<vtkF3DUIActor::CommandPaletteEntry> BuildCommandPaletteEntries() const;
 
 private:
   class internals;

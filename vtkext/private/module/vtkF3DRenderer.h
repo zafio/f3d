@@ -625,6 +625,21 @@ public:
   void SetCheatSheetConfigured(bool flag);
 
   /**
+   * Return true if the Ctrl+H command palette entries need to be refreshed.
+   */
+  bool CommandPaletteNeedsUpdate() const;
+
+  /**
+   * Push the current list of commands and hotkeys to the Ctrl+H command palette.
+   */
+  void ConfigureCommandPalette(const std::vector<vtkF3DUIActor::CommandPaletteEntry>& entries);
+
+  /**
+   * Set the CommandPaletteConfigured flag to trigger a refresh on the next update.
+   */
+  void SetCommandPaletteConfigured(bool flag);
+
+  /**
    * Set the UI delta time (time between frame being rendered) in seconds
    */
   void SetUIDeltaTime(double time);
@@ -901,6 +916,7 @@ private:
   unsigned int Timer = 0; // Timer OpenGL query
 
   bool CheatSheetConfigured = false;
+  bool CommandPaletteConfigured = false;
   bool ActorsPropertiesConfigured = false;
   bool UpDirectionConfigured = false;
   bool GridConfigured = false;

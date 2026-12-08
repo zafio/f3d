@@ -1257,6 +1257,7 @@ public:
         }
       }
       F3DInternals::PrintLoggingMap(loggingMap, ':');
+      interactor.triggerCommand("reload_user_hotkeys", false);
     }
   }
 

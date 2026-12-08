@@ -45,7 +45,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <map>
+#include <unordered_set>
 #include <numeric>
 #include <regex>
 #include <vector>
@@ -53,6 +55,140 @@
 #include "camera.h"
 
 namespace fs = std::filesystem;
+
+namespace
+{
+fs::path GetCustomHotkeysFilePath()
+{
+  fs::path base;
+  std::string val;
+#ifdef _WIN32
+  if (vtksys::SystemTools::GetEnv("LOCALAPPDATA", val) && !val.empty())
+  {
+    base = fs::path(val) / "f3d";
+  }
+#else
+  if (vtksys::SystemTools::GetEnv("XDG_CONFIG_HOME", val) && !val.empty())
+  {
+    base = fs::path(val) / "f3d";
+  }
+  else if (vtksys::SystemTools::GetEnv("HOME", val) && !val.empty())
+  {
+    base = fs::path(val) / ".config" / "f3d";
+  }
+#endif
+  if (base.empty())
+  {
+    std::error_code ec;
+    base = fs::temp_directory_path(ec) / "f3d_config";
+  }
+  return base / "custom_hotkeys.txt";
+}
+
+// Maps formatted bind string -> command string (empty command string means explicitly unbound)
+std::map<std::string, std::string> LoadCustomHotkeysFile()
+{
+  std::map<std::string, std::string> entries;
+  std::ifstream in(GetCustomHotkeysFilePath());
+  if (!in.is_open())
+  {
+    return entries;
+  }
+  std::string line;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+    {
+      line.pop_back();
+    }
+    if (line.empty() || line[0] == '#')
+    {
+      continue;
+    }
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string::npos)
+    {
+      continue;
+    }
+    const std::string kind = line.substr(0, t1);
+    const std::string rest = line.substr(t1 + 1);
+    if (kind == "unbind" && !rest.empty())
+    {
+      entries[rest] = "";
+    }
+    else if (kind == "bind")
+    {
+      const size_t t2 = rest.find('\t');
+      if (t2 != std::string::npos)
+      {
+        const std::string key = rest.substr(0, t2);
+        const std::string cmd = rest.substr(t2 + 1);
+        if (!key.empty() && !cmd.empty())
+        {
+          entries[key] = cmd;
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+void SaveCustomHotkeysFile(const std::map<std::string, std::string>& entries)
+{
+  const fs::path p = GetCustomHotkeysFilePath();
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  std::ofstream out(p, std::ios::trunc);
+  if (!out.is_open())
+  {
+    return;
+  }
+  out << "# F3D custom hotkeys (managed by Ctrl+H Command Palette)\n";
+  for (const auto& [key, cmd] : entries)
+  {
+    if (cmd.empty())
+    {
+      out << "unbind\t" << key << "\n";
+    }
+    else
+    {
+      out << "bind\t" << key << "\t" << cmd << "\n";
+    }
+  }
+}
+
+std::string JoinCommandTokens(const std::vector<std::string>& args, size_t startIdx)
+{
+  std::string joined;
+  for (size_t i = startIdx; i < args.size(); ++i)
+  {
+    if (i > startIdx)
+    {
+      joined.push_back(' ');
+    }
+    const bool needsQuotes = (args[i].find(' ') != std::string::npos) ||
+      (args[i].find('\t') != std::string::npos) || args[i].empty();
+    if (needsQuotes)
+    {
+      joined.push_back('"');
+      for (char c : args[i])
+      {
+        if (c == '\\' || c == '"')
+        {
+          joined.push_back('\\');
+        }
+        joined.push_back(c);
+      }
+      joined.push_back('"');
+    }
+    else
+    {
+      joined += args[i];
+    }
+  }
+  return joined;
+}
+}
 
 namespace f3d::detail
 {
@@ -1513,6 +1649,98 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{ "help action", "print help about a specific command action" },
     complCommandActions);
 
+  this->addCommand(
+    "bind",
+    [&](const std::vector<std::string>& args)
+    {
+      if (args.size() < 2)
+      {
+        throw interactor::invalid_args_exception(
+          "Command: bind requires at least 2 arguments: bind <hotkey> <command...>");
+      }
+      const interaction_bind_t bind = interaction_bind_t::parse(args[0]);
+      const std::string formatted = bind.format();
+      const std::string cmd = JoinCommandTokens(args, 1);
+
+      this->removeBinding(bind);
+      this->addBinding({ .Bind = bind,
+        .Commands = { cmd },
+        .Group = "Custom",
+        .DocCallback = [cmd]() { return std::make_pair(cmd, std::string()); },
+        .Type = f3d::interactor::BindingType::OTHER,
+        .Notify = true });
+
+      auto saved = LoadCustomHotkeysFile();
+      saved[formatted] = cmd;
+      SaveCustomHotkeysFile(saved);
+
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->SetCheatSheetConfigured(false);
+        ren->SetCommandPaletteConfigured(false);
+      }
+      this->triggerNotification("Bound " + formatted, cmd);
+    },
+    command_documentation_t{ "bind hotkey command", "bind a hotkey to any F3D command" });
+
+  this->addCommand(
+    "unbind",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "unbind");
+      const interaction_bind_t bind = interaction_bind_t::parse(args[0]);
+      const std::string formatted = bind.format();
+
+      this->removeBinding(bind);
+
+      auto saved = LoadCustomHotkeysFile();
+      saved[formatted] = "";
+      SaveCustomHotkeysFile(saved);
+
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->SetCheatSheetConfigured(false);
+        ren->SetCommandPaletteConfigured(false);
+      }
+      this->triggerNotification("Removed hotkey", formatted);
+    },
+    command_documentation_t{ "unbind hotkey", "remove the binding for a hotkey" });
+
+  this->addCommand(
+    "reload_user_hotkeys",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "reload_user_hotkeys");
+      const auto saved = LoadCustomHotkeysFile();
+      for (const auto& [keyStr, cmd] : saved)
+      {
+        try
+        {
+          const interaction_bind_t bind = interaction_bind_t::parse(keyStr);
+          this->removeBinding(bind);
+          if (!cmd.empty())
+          {
+            this->addBinding({ .Bind = bind,
+              .Commands = { cmd },
+              .Group = "Custom",
+              .DocCallback = [cmd]() { return std::make_pair(cmd, std::string()); },
+              .Type = f3d::interactor::BindingType::OTHER,
+              .Notify = true });
+          }
+        }
+        catch (const std::exception&)
+        {
+        }
+      }
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->SetCheatSheetConfigured(false);
+        ren->SetCommandPaletteConfigured(false);
+      }
+    },
+    command_documentation_t{
+      "reload_user_hotkeys", "re-apply custom hotkeys saved via Ctrl+H command palette" });
+
   return *this;
 }
 
@@ -1529,6 +1757,10 @@ interactor& interactor_impl::addCommand(const std::string& action,
     throw interactor::already_exists_exception(
       "Could not add a command callback for action: " + it->first + " as it already exists.");
   }
+  if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+  {
+    ren->SetCommandPaletteConfigured(false);
+  }
   return *this;
 }
 
@@ -1536,6 +1768,10 @@ interactor& interactor_impl::addCommand(const std::string& action,
 interactor& interactor_impl::removeCommand(const std::string& action)
 {
   this->Internals->Commands.erase(action);
+  if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+  {
+    ren->SetCommandPaletteConfigured(false);
+  }
   return *this;
 }
 
@@ -1810,6 +2046,10 @@ interactor& interactor_impl::addBinding(BindingParam binding)
       this->Internals->OrderedBindGroups.emplace_back(groupIt->first);
     }
   }
+  if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+  {
+    ren->SetCommandPaletteConfigured(false);
+  }
   return *this;
 }
 
@@ -1837,7 +2077,136 @@ interactor& interactor_impl::removeBinding(const interaction_bind_t& bind)
       this->Internals->OrderedBindGroups.erase(vecIt);
     }
   }
+  if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+  {
+    ren->SetCommandPaletteConfigured(false);
+  }
   return *this;
+}
+
+//----------------------------------------------------------------------------
+std::vector<vtkF3DUIActor::CommandPaletteEntry>
+interactor_impl::BuildCommandPaletteEntries() const
+{
+  std::vector<vtkF3DUIActor::CommandPaletteEntry> entries;
+  std::unordered_set<std::string> seenCommands;
+
+  // 1. All currently bound interactions (showing their active hotkeys & docs)
+  for (const std::string& group : this->Internals->OrderedBindGroups)
+  {
+    for (auto [it, rangeEnd] = this->Internals->GroupedBinds.equal_range(group); it != rangeEnd;
+         ++it)
+    {
+      const interaction_bind_t& bind = it->second;
+      const auto bindIt = this->Internals->Bindings.find(bind);
+      if (bindIt == this->Internals->Bindings.end() || bindIt->second.CommandVector.empty())
+      {
+        continue;
+      }
+
+      const std::string& cmdStr = bindIt->second.CommandVector.front();
+
+      std::string docStr;
+      if (bindIt->second.DocumentationCallback)
+      {
+        docStr = bindIt->second.DocumentationCallback().first;
+      }
+
+      vtkF3DUIActor::CommandPaletteEntry entry;
+      entry.Command = cmdStr;
+      entry.Usage = cmdStr;
+      entry.Description = docStr;
+      entry.Group = group;
+      entry.CurrentBind = bind.format();
+      entry.HasArgsPlaceholder = false;
+      entries.push_back(std::move(entry));
+      seenCommands.insert(cmdStr);
+    }
+  }
+
+  // 2. All registered command actions (including unbound commands and parameterized actions)
+  for (const auto& [action, info] : this->Internals->Commands)
+  {
+    std::string usage = action;
+    std::string desc;
+    if (info.Documentation)
+    {
+      usage = info.Documentation->first;
+      desc = info.Documentation->second;
+    }
+
+    bool hasRequiredArgs = false;
+    const size_t sp = usage.find(' ');
+    if (sp != std::string::npos && sp + 1 < usage.size() && usage[sp + 1] != '[')
+    {
+      hasRequiredArgs = true;
+    }
+
+    if (!hasRequiredArgs && seenCommands.find(action) != seenCommands.end())
+    {
+      continue;
+    }
+
+    vtkF3DUIActor::CommandPaletteEntry entry;
+    entry.Command = action;
+    entry.Usage = usage;
+    entry.Description = desc;
+    entry.Group = "Command";
+    entry.CurrentBind = "";
+    entry.HasArgsPlaceholder = hasRequiredArgs;
+    entries.push_back(std::move(entry));
+    seenCommands.insert(action);
+  }
+
+  // 3. Unbound toggleable boolean options and cyclable enum options for 1-click run/bind
+  for (const std::string& opt : this->Internals->Options.getAllNames())
+  {
+    if (this->Internals->Options.hasValue(opt))
+    {
+      try
+      {
+        const auto val = this->Internals->Options.get(opt);
+        if (std::holds_alternative<bool>(val))
+        {
+          const std::string cmd = "toggle " + opt;
+          if (seenCommands.find(cmd) == seenCommands.end())
+          {
+            vtkF3DUIActor::CommandPaletteEntry entry;
+            entry.Command = cmd;
+            entry.Usage = cmd;
+            entry.Description = "Toggle " + opt;
+            entry.Group = "Option";
+            entry.HasArgsPlaceholder = false;
+            entries.push_back(std::move(entry));
+            seenCommands.insert(cmd);
+          }
+          continue;
+        }
+      }
+      catch (const std::exception&)
+      {
+      }
+    }
+
+    if (this->Internals->Options.hasDomain(opt) &&
+      this->Internals->Options.getDomainStyle(opt) == f3d::options::domain_style::ENUM)
+    {
+      const std::string cmd = "cycle " + opt;
+      if (seenCommands.find(cmd) == seenCommands.end())
+      {
+        vtkF3DUIActor::CommandPaletteEntry entry;
+        entry.Command = cmd;
+        entry.Usage = cmd;
+        entry.Description = "Cycle " + opt;
+        entry.Group = "Option";
+        entry.HasArgsPlaceholder = false;
+        entries.push_back(std::move(entry));
+        seenCommands.insert(cmd);
+      }
+    }
+  }
+
+  return entries;
 }
 
 //----------------------------------------------------------------------------

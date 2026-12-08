@@ -17,12 +17,14 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <list>
 #include <mutex>
@@ -442,6 +444,107 @@ std::string FormatBytes(std::uintmax_t bytes)
   }
   return oss.str();
 }
+
+bool IsAltKeyDown(const ImGuiIO& io)
+{
+  if (io.KeyAlt)
+  {
+    return true;
+  }
+#ifdef _WIN32
+  return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+#else
+  return false;
+#endif
+}
+
+std::string NormalizeFavKey(const std::string& pathUtf8)
+{
+  std::string s = pathUtf8;
+  while (s.size() > 1 && (s.back() == '/' || s.back() == '\\'))
+  {
+#ifdef _WIN32
+    if (s.size() == 3 && s[1] == ':')
+    {
+      break;
+    }
+#endif
+    s.pop_back();
+  }
+#ifdef _WIN32
+  std::replace(s.begin(), s.end(), '/', '\\');
+  s = ToLowerAscii(s);
+#endif
+  return s;
+}
+
+std::string FavoriteDisplayName(const std::string& pathUtf8)
+{
+  const fs::path p = PathFromUtf8(pathUtf8);
+  const std::string name = PathToUtf8(p.filename());
+  return name.empty() ? pathUtf8 : name;
+}
+
+void DrawHeartIcon(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool filled)
+{
+  const float r = size * 0.28f;
+  const ImVec2 leftC(center.x - r * 0.85f, center.y - r * 0.45f);
+  const ImVec2 rightC(center.x + r * 0.85f, center.y - r * 0.45f);
+  const ImVec2 bottom(center.x, center.y + r * 1.85f);
+
+  if (filled)
+  {
+    dl->AddCircleFilled(leftC, r, color, 14);
+    dl->AddCircleFilled(rightC, r, color, 14);
+    const ImVec2 pts[4] = {
+      ImVec2(center.x - r * 1.72f, center.y - r * 0.15f),
+      ImVec2(center.x + r * 1.72f, center.y - r * 0.15f),
+      bottom,
+      ImVec2(center.x - r * 1.72f, center.y - r * 0.15f),
+    };
+    dl->AddTriangleFilled(pts[0], pts[1], pts[2], color);
+  }
+  else
+  {
+    // Crisp heart outline polygon
+    const ImVec2 pts[10] = {
+      ImVec2(center.x, center.y - r * 0.35f),
+      ImVec2(center.x + r * 0.55f, center.y - r * 1.35f),
+      ImVec2(center.x + r * 1.45f, center.y - r * 1.25f),
+      ImVec2(center.x + r * 1.80f, center.y - r * 0.40f),
+      ImVec2(center.x + r * 1.40f, center.y + r * 0.45f),
+      bottom,
+      ImVec2(center.x - r * 1.40f, center.y + r * 0.45f),
+      ImVec2(center.x - r * 1.80f, center.y - r * 0.40f),
+      ImVec2(center.x - r * 1.45f, center.y - r * 1.25f),
+      ImVec2(center.x - r * 0.55f, center.y - r * 1.35f),
+    };
+    dl->AddPolyline(pts, 10, color, ImDrawFlags_Closed, 1.5f);
+  }
+}
+
+void DrawUpFolderIcon(ImDrawList* dl, ImVec2 imgMin, float thumbPx)
+{
+  const float fw = thumbPx * 0.56f;
+  const float fh = thumbPx * 0.42f;
+  const ImVec2 fMin(imgMin.x + (thumbPx - fw) * 0.5f, imgMin.y + (thumbPx - fh) * 0.55f);
+  const ImVec2 fMax(fMin.x + fw, fMin.y + fh);
+  const ImVec2 tabMin(fMin.x, fMin.y - fh * 0.22f);
+  const ImVec2 tabMax(fMin.x + fw * 0.42f, fMin.y + 2.f);
+  dl->AddRectFilled(tabMin, tabMax, IM_COL32(130, 165, 215, 240), 3.f);
+  dl->AddRectFilled(fMin, fMax, IM_COL32(150, 185, 235, 255), 4.f);
+
+  // Upward arrow inside the folder icon
+  const float cx = (fMin.x + fMax.x) * 0.5f;
+  const float cy = (fMin.y + fMax.y) * 0.5f;
+  const float aw = fw * 0.22f;
+  const float ah = fh * 0.28f;
+  const ImU32 arrowCol = IM_COL32(30, 42, 62, 245);
+  dl->AddTriangleFilled(
+    ImVec2(cx, cy - ah), ImVec2(cx - aw, cy + ah * 0.1f), ImVec2(cx + aw, cy + ah * 0.1f), arrowCol);
+  dl->AddRectFilled(
+    ImVec2(cx - aw * 0.35f, cy), ImVec2(cx + aw * 0.35f, cy + ah), arrowCol, 1.f);
+}
 }
 
 struct F3DFileBrowser::Internals
@@ -482,6 +585,8 @@ struct F3DFileBrowser::Internals
   Internals()
   {
     this->CacheDir = GetThumbnailCacheDir();
+    this->StateFilePath = this->CacheDir.parent_path() / "browser_state.ini";
+    this->LoadState();
     this->RefreshCacheStats();
 
     std::error_code ec;
@@ -850,18 +955,163 @@ struct F3DFileBrowser::Internals
       });
   }
 
+  bool IsFavorite(const std::string& pathUtf8) const
+  {
+    const std::string key = NormalizeFavKey(pathUtf8);
+    for (const std::string& fav : this->Favorites)
+    {
+      if (NormalizeFavKey(fav) == key)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void ToggleFavorite(const std::string& pathUtf8)
+  {
+    const std::string key = NormalizeFavKey(pathUtf8);
+    for (auto it = this->Favorites.begin(); it != this->Favorites.end(); ++it)
+    {
+      if (NormalizeFavKey(*it) == key)
+      {
+        this->Favorites.erase(it);
+        this->SaveState();
+        return;
+      }
+    }
+    this->Favorites.push_back(pathUtf8);
+    this->SaveState();
+  }
+
+  void RemoveFavoriteAt(size_t idx)
+  {
+    if (idx < this->Favorites.size())
+    {
+      this->Favorites.erase(this->Favorites.begin() + static_cast<std::ptrdiff_t>(idx));
+      this->SaveState();
+    }
+  }
+
+  void LoadState()
+  {
+    std::ifstream in(this->StateFilePath);
+    if (!in.is_open())
+    {
+      return;
+    }
+    std::string line;
+    while (std::getline(in, line))
+    {
+      if (!line.empty() && line.back() == '\r')
+      {
+        line.pop_back();
+      }
+      if (line.empty() || line[0] == '#')
+      {
+        continue;
+      }
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos)
+      {
+        continue;
+      }
+      const std::string key = line.substr(0, eq);
+      const std::string val = line.substr(eq + 1);
+      if (key == "dock_right")
+      {
+        this->DockedRight = (val == "1" || val == "true");
+      }
+      else if (key == "panel_width")
+      {
+        try
+        {
+          this->PanelWidth = std::clamp(std::stof(val), MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
+        }
+        catch (...)
+        {
+        }
+      }
+      else if (key == "fav_split_open")
+      {
+        this->FavoritesSplitOpen = (val == "1" || val == "true");
+      }
+      else if (key == "fav_split_height")
+      {
+        try
+        {
+          this->FavSplitHeight = std::clamp(std::stof(val), 72.f, 480.f);
+        }
+        catch (...)
+        {
+        }
+      }
+      else if (key == "fav" && !val.empty())
+      {
+        if (!this->IsFavorite(val))
+        {
+          this->Favorites.push_back(val);
+        }
+      }
+    }
+  }
+
+  void SaveState() const
+  {
+    std::error_code ec;
+    fs::create_directories(this->StateFilePath.parent_path(), ec);
+    std::ofstream out(this->StateFilePath, std::ios::trunc);
+    if (!out.is_open())
+    {
+      return;
+    }
+    out << "dock_right=" << (this->DockedRight ? "1" : "0") << "\n";
+    out << "panel_width=" << static_cast<int>(std::round(this->PanelWidth)) << "\n";
+    out << "fav_split_open=" << (this->FavoritesSplitOpen ? "1" : "0") << "\n";
+    out << "fav_split_height=" << static_cast<int>(std::round(this->FavSplitHeight)) << "\n";
+    for (const std::string& fav : this->Favorites)
+    {
+      out << "fav=" << fav << "\n";
+    }
+  }
+
+  bool NavigateUp()
+  {
+    const fs::path parent = this->CurrentDir.parent_path();
+    if (!parent.empty() && parent != this->CurrentDir)
+    {
+      this->NavigateTo(parent);
+      return true;
+    }
+    return false;
+  }
+
   fs::path CacheDir;
+  fs::path StateFilePath;
   fs::path CurrentDir;
   std::string ActiveFilePath;
   bool HasSyncedInitialFile = false;
 
   bool IsOpen = true;
+  bool DockedRight = false;
   bool GridView = true;
   bool ShowAllFiles = false;
   bool PendingClearCache = false;
   bool PendingBrowserLoad = false;
+  bool FavoritesSplitOpen = false;
   float PanelWidth = 280.f;
   float ThumbSize = 96.f;
+  float FavSplitHeight = 140.f;
+
+  std::vector<std::string> Favorites;
+
+  // Dragging a folder from the browser onto the main 3D viewport
+  bool FolderDragCandidate = false;
+  bool FolderDragging = false;
+  bool HeartClickConsumed = false;
+  std::string DragFolderPathUtf8;
+  std::string DragFolderNameUtf8;
+  ImVec2 DragStartMousePos{ 0.f, 0.f };
 
   std::array<char, 1024> PathInput = {};
   std::array<char, 256> FilterInput = {};
@@ -935,7 +1185,13 @@ void F3DFileBrowser::SetActiveFilePath(const std::string& filePath)
 //----------------------------------------------------------------------------
 float F3DFileBrowser::GetOccupiedWidth() const
 {
-  return this->Pimpl->IsOpen ? this->Pimpl->PanelWidth : 0.f;
+  return (this->Pimpl->IsOpen && !this->Pimpl->DockedRight) ? this->Pimpl->PanelWidth : 0.f;
+}
+
+//----------------------------------------------------------------------------
+float F3DFileBrowser::GetRightOccupiedWidth() const
+{
+  return (this->Pimpl->IsOpen && this->Pimpl->DockedRight) ? this->Pimpl->PanelWidth : 0.f;
 }
 
 //----------------------------------------------------------------------------
@@ -951,8 +1207,14 @@ void F3DFileBrowser::SetOpen(bool open)
 }
 
 //----------------------------------------------------------------------------
+bool F3DFileBrowser::IsDockedRight() const
+{
+  return this->Pimpl->DockedRight;
+}
+
+//----------------------------------------------------------------------------
 std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double backdropColor[3],
-  double backdropOpacity, double fontScale)
+  double backdropOpacity, double fontScale, bool suppressHotkeys)
 {
   std::string fileToLoad;
 
@@ -963,7 +1225,8 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
   }
 
   const ImGuiIO& io = ImGui::GetIO();
-  if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_B, false))
+  if (!suppressHotkeys && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
+    ImGui::IsKeyPressed(ImGuiKey_B, false))
   {
     this->Pimpl->IsOpen = !this->Pimpl->IsOpen;
   }
@@ -994,14 +1257,19 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
 
   if (!this->Pimpl->IsOpen)
   {
-    ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_Always);
+    const char* toggleLabel = this->Pimpl->DockedRight ? "Files (B) <" : "> Files (B)";
+    const float btnW = ImGui::CalcTextSize(toggleLabel).x +
+      ImGui::GetStyle().FramePadding.x * 2.f + ImGui::GetStyle().WindowPadding.x * 2.f;
+    const float toggleX =
+      this->Pimpl->DockedRight ? (viewport->WorkSize.x - btnW - margin) : margin;
+    ImGui::SetNextWindowPos(ImVec2(toggleX, margin), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(0.f, 0.f), ImGuiCond_Always);
     const ImGuiWindowFlags tabFlags = ImGuiWindowFlags_NoDecoration |
       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
     if (ImGui::Begin("##FileBrowserToggle", nullptr, tabFlags))
     {
-      if (ImGui::Button("> Files (B)"))
+      if (ImGui::Button(toggleLabel))
       {
         this->Pimpl->IsOpen = true;
       }
@@ -1011,10 +1279,60 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     return fileToLoad;
   }
 
-  const float maxAllowedWidth = std::max(MIN_PANEL_WIDTH, std::min(MAX_PANEL_WIDTH, viewport->WorkSize.x * 0.5f));
+  // DEL key goes up one directory when browser is open and no text input / modal is active
+  if (!suppressHotkeys && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
+    ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+  {
+    this->Pimpl->NavigateUp();
+  }
+
+  const float maxAllowedWidth =
+    std::max(MIN_PANEL_WIDTH, std::min(MAX_PANEL_WIDTH, viewport->WorkSize.x * 0.55f));
   this->Pimpl->PanelWidth = std::clamp(this->Pimpl->PanelWidth, MIN_PANEL_WIDTH, maxAllowedWidth);
 
-  ImGui::SetNextWindowPos(ImVec2(0.f, 0.f), ImGuiCond_Always);
+  const float panelX =
+    this->Pimpl->DockedRight ? (viewport->WorkSize.x - this->Pimpl->PanelWidth) : 0.f;
+
+  // Update active folder drag state BEFORE processing clicks so normal clicks vs drags stay distinct
+  bool droppedFolderThisFrame = false;
+  bool wasDraggingFolder = this->Pimpl->FolderDragging;
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+  {
+    this->Pimpl->HeartClickConsumed = false;
+  }
+
+  if (this->Pimpl->FolderDragCandidate)
+  {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    {
+      ImGui::SetNextFrameWantCaptureMouse(true);
+      const float dx = io.MousePos.x - this->Pimpl->DragStartMousePos.x;
+      const float dy = io.MousePos.y - this->Pimpl->DragStartMousePos.y;
+      if ((dx * dx + dy * dy) > 64.f)
+      {
+        this->Pimpl->FolderDragging = true;
+        wasDraggingFolder = true;
+      }
+    }
+    else
+    {
+      if (this->Pimpl->FolderDragging)
+      {
+        const bool outsidePanel =
+          (io.MousePos.x < panelX) || (io.MousePos.x > panelX + this->Pimpl->PanelWidth);
+        if (outsidePanel && !this->Pimpl->DragFolderPathUtf8.empty())
+        {
+          fileToLoad = this->Pimpl->DragFolderPathUtf8;
+          this->Pimpl->PendingBrowserLoad = true;
+          droppedFolderThisFrame = true;
+        }
+      }
+      this->Pimpl->FolderDragCandidate = false;
+      this->Pimpl->FolderDragging = false;
+    }
+  }
+
+  ImGui::SetNextWindowPos(ImVec2(panelX, 0.f), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ImVec2(this->Pimpl->PanelWidth, viewport->WorkSize.y), ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
 
@@ -1022,14 +1340,18 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
+  bool goUpByRmb = false;
+
   if (ImGui::Begin("File Browser##F3D", nullptr, panelFlags))
   {
     // --- Header Row ---
     ImGui::TextUnformatted("Files");
     ImGui::SameLine();
-    const float closeBtnW = ImGui::CalcTextSize("<").x + ImGui::GetStyle().FramePadding.x * 2.f;
+    const char* hideLabel = this->Pimpl->DockedRight ? ">" : "<";
+    const float closeBtnW =
+      ImGui::CalcTextSize(hideLabel).x + ImGui::GetStyle().FramePadding.x * 2.f;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - closeBtnW);
-    if (ImGui::Button("<"))
+    if (ImGui::Button(hideLabel))
     {
       this->Pimpl->IsOpen = false;
     }
@@ -1041,11 +1363,11 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     // --- Navigation Row ---
     if (ImGui::Button("Up"))
     {
-      const fs::path parent = this->Pimpl->CurrentDir.parent_path();
-      if (!parent.empty() && parent != this->Pimpl->CurrentDir)
-      {
-        this->Pimpl->NavigateTo(parent);
-      }
+      this->Pimpl->NavigateUp();
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("Parent folder (Del / RMB on empty space)");
     }
     ImGui::SameLine();
     if (ImGui::Button("Refresh"))
@@ -1061,6 +1383,109 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     if (ImGui::Checkbox("All", &this->Pimpl->ShowAllFiles))
     {
       this->Pimpl->ScanCurrentDirectory();
+    }
+
+    // --- Favorites Contiguous Split Button + Dropdown ---
+    {
+      const ImGuiStyle& style = ImGui::GetStyle();
+      ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.f, style.ItemSpacing.y));
+      if (this->Pimpl->FavoritesSplitOpen)
+      {
+        ImGui::PushStyleColor(ImGuiCol_Button, F3DStyle::imgui::GetHighlightColor());
+      }
+      if (ImGui::Button("Favorites"))
+      {
+        this->Pimpl->FavoritesSplitOpen = !this->Pimpl->FavoritesSplitOpen;
+        this->Pimpl->SaveState();
+      }
+      if (this->Pimpl->FavoritesSplitOpen)
+      {
+        ImGui::PopStyleColor();
+      }
+      if (ImGui::IsItemHovered())
+      {
+        ImGui::SetTooltip("Toggle Favorites split panel");
+      }
+      ImGui::SameLine();
+      if (ImGui::ArrowButton("##FavDropdownBtn", ImGuiDir_Down))
+      {
+        ImGui::OpenPopup("##FavoritesDropdownPopup");
+      }
+      if (ImGui::IsItemHovered())
+      {
+        ImGui::SetTooltip("Open Favorites dropdown list");
+      }
+      ImGui::PopStyleVar();
+
+      if (ImGui::BeginPopup("##FavoritesDropdownPopup"))
+      {
+        if (this->Pimpl->Favorites.empty())
+        {
+          ImGui::TextDisabled("No favorites yet");
+          ImGui::TextDisabled("Hover a folder and click the heart icon");
+        }
+        else
+        {
+          fs::path favNavTarget;
+          int removeFavIdx = -1;
+          for (size_t i = 0; i < this->Pimpl->Favorites.size(); ++i)
+          {
+            const std::string& favPath = this->Pimpl->Favorites[i];
+            const std::string favName = FavoriteDisplayName(favPath);
+            ImGui::PushID(static_cast<int>(i));
+
+            const float xBtnW = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.f;
+            const float rowW = std::max(180.f * scale, this->Pimpl->PanelWidth - 36.f);
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            const float rowH = ImGui::GetFrameHeight();
+            const ImVec2 rowMax(rowMin.x + rowW, rowMin.y + rowH);
+            const bool rowHovered = ImGui::IsMouseHoveringRect(rowMin, rowMax);
+
+            const float selW = rowW - xBtnW - 4.f;
+            if (ImGui::Selectable(favName.c_str(), false, ImGuiSelectableFlags_DontClosePopups,
+                  ImVec2(selW, rowH)))
+            {
+              favNavTarget = PathFromUtf8(favPath);
+              ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::IsItemHovered())
+            {
+              ImGui::SetTooltip("%s", favPath.c_str());
+            }
+
+            ImGui::SameLine(0.f, 4.f);
+            if (rowHovered)
+            {
+              ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.18f, 0.18f, 0.85f));
+              ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.24f, 0.24f, 1.0f));
+              if (ImGui::Button("X##DropRm", ImVec2(xBtnW, rowH)))
+              {
+                removeFavIdx = static_cast<int>(i);
+              }
+              ImGui::PopStyleColor(2);
+              if (ImGui::IsItemHovered())
+              {
+                ImGui::SetTooltip("Remove from Favorites");
+              }
+            }
+            else
+            {
+              ImGui::Dummy(ImVec2(xBtnW, rowH));
+            }
+            ImGui::PopID();
+          }
+
+          if (removeFavIdx >= 0)
+          {
+            this->Pimpl->RemoveFavoriteAt(static_cast<size_t>(removeFavIdx));
+          }
+          if (!favNavTarget.empty())
+          {
+            this->Pimpl->NavigateTo(favNavTarget);
+          }
+        }
+        ImGui::EndPopup();
+      }
     }
 
 #ifdef _WIN32
@@ -1107,16 +1532,137 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
 
     ImGui::Separator();
 
-    // --- Scrollable Content Region ---
     const float footerHeight = ImGui::GetFrameHeightWithSpacing() + 6.f;
+    const float totalContentH = std::max(80.f, ImGui::GetContentRegionAvail().y - footerHeight);
+
+    // --- Optional Split Favorites List Panel ---
+    if (this->Pimpl->FavoritesSplitOpen)
+    {
+      const float maxFavH = std::max(72.f, totalContentH * 0.60f);
+      this->Pimpl->FavSplitHeight = std::clamp(this->Pimpl->FavSplitHeight, 72.f, maxFavH);
+
+      if (ImGui::BeginChild(
+            "##FavoritesSplit", ImVec2(0.f, this->Pimpl->FavSplitHeight), ImGuiChildFlags_None))
+      {
+        ImGui::TextDisabled("Favorites (%zu)", this->Pimpl->Favorites.size());
+        if (this->Pimpl->Favorites.empty())
+        {
+          ImGui::TextDisabled("Hover a folder below & click heart");
+        }
+        else
+        {
+          fs::path pendingFavNav;
+          int removeFavIdx = -1;
+          const ImGuiStyle& style = ImGui::GetStyle();
+          const float xBtnW = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.f;
+
+          for (size_t i = 0; i < this->Pimpl->Favorites.size(); ++i)
+          {
+            const std::string& favPath = this->Pimpl->Favorites[i];
+            const std::string favLabel = FavoriteDisplayName(favPath);
+            ImGui::PushID(static_cast<int>(i));
+
+            const float availW = ImGui::GetContentRegionAvail().x;
+            const float rowH = ImGui::GetFrameHeight();
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            const ImVec2 rowMax(rowMin.x + availW, rowMin.y + rowH);
+            const bool rowHovered = ImGui::IsMouseHoveringRect(rowMin, rowMax);
+            const bool isCurrent =
+              (NormalizeFavKey(favPath) == NormalizeFavKey(PathToUtf8(this->Pimpl->CurrentDir)));
+
+            const float selW = std::max(30.f, availW - xBtnW - 4.f);
+            if (ImGui::Selectable(favLabel.c_str(), isCurrent, 0, ImVec2(selW, rowH)))
+            {
+              pendingFavNav = PathFromUtf8(favPath);
+            }
+            if (ImGui::IsItemHovered())
+            {
+              ImGui::SetTooltip("%s", favPath.c_str());
+            }
+
+            if (rowHovered)
+            {
+              ImGui::SameLine(0.f, 4.f);
+              ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.18f, 0.18f, 0.85f));
+              ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.24f, 0.24f, 1.0f));
+              if (ImGui::Button("X##SplitRm", ImVec2(xBtnW, rowH)))
+              {
+                removeFavIdx = static_cast<int>(i);
+              }
+              ImGui::PopStyleColor(2);
+              if (ImGui::IsItemHovered())
+              {
+                ImGui::SetTooltip("Remove favorite");
+              }
+            }
+            ImGui::PopID();
+          }
+
+          if (removeFavIdx >= 0)
+          {
+            this->Pimpl->RemoveFavoriteAt(static_cast<size_t>(removeFavIdx));
+          }
+          if (!pendingFavNav.empty())
+          {
+            this->Pimpl->NavigateTo(pendingFavNav);
+          }
+        }
+      }
+      ImGui::EndChild();
+
+      // Horizontal splitter bar between Favorites and Directory list
+      ImGui::InvisibleButton("##FavHSplit", ImVec2(-1.f, 6.f));
+      const bool splitHov = ImGui::IsItemHovered();
+      const bool splitAct = ImGui::IsItemActive();
+      if (splitHov || splitAct)
+      {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+      }
+      const ImVec2 sMin = ImGui::GetItemRectMin();
+      const ImVec2 sMax = ImGui::GetItemRectMax();
+      ImGui::GetWindowDrawList()->AddLine(ImVec2(sMin.x, (sMin.y + sMax.y) * 0.5f),
+        ImVec2(sMax.x, (sMin.y + sMax.y) * 0.5f),
+        (splitHov || splitAct) ? IM_COL32(140, 175, 240, 220) : IM_COL32(95, 98, 112, 170),
+        (splitHov || splitAct) ? 2.f : 1.f);
+      if (splitAct)
+      {
+        this->Pimpl->FavSplitHeight =
+          std::clamp(this->Pimpl->FavSplitHeight + io.MouseDelta.y, 72.f, maxFavH);
+      }
+      if (ImGui::IsItemDeactivated())
+      {
+        this->Pimpl->SaveState();
+      }
+    }
+
+    // --- Scrollable Main Directory Content Region ---
     if (ImGui::BeginChild("##BrowserList", ImVec2(0.f, -footerHeight), ImGuiChildFlags_None))
     {
       const std::string filterStr(this->Pimpl->FilterInput.data());
       fs::path pendingDirNav;
+      std::string pendingFavToggle;
+      bool anyItemHovered = false;
+
+      const fs::path parentDir = this->Pimpl->CurrentDir.parent_path();
+      const bool hasParent = !parentDir.empty() && parentDir != this->Pimpl->CurrentDir;
+      ImDrawList* drawList = ImGui::GetWindowDrawList();
 
       if (!this->Pimpl->GridView)
       {
         // Compact list view
+        if (hasParent)
+        {
+          if (ImGui::Selectable("[DIR] ../##ParentList", false))
+          {
+            pendingDirNav = parentDir;
+          }
+          if (ImGui::IsItemHovered())
+          {
+            anyItemHovered = true;
+            ImGui::SetTooltip("Go up to %s", PathToUtf8(parentDir).c_str());
+          }
+        }
+
         for (size_t i = 0; i < this->Pimpl->Entries.size(); ++i)
         {
           const auto& e = this->Pimpl->Entries[i];
@@ -1126,23 +1672,82 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
           }
           ImGui::PushID(static_cast<int>(i));
           const bool isActive = (!e.IsDirectory && e.FullPathUtf8 == this->Pimpl->ActiveFilePath);
-          const std::string label = e.IsDirectory ? ("[DIR] " + e.NameUtf8) : e.NameUtf8;
-          if (ImGui::Selectable(label.c_str(), isActive))
+
+          if (e.IsDirectory)
           {
-            if (e.IsDirectory)
+            const float rowW = ImGui::GetContentRegionAvail().x;
+            const float rowH = ImGui::GetFrameHeight();
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            const ImVec2 rowMax(rowMin.x + rowW, rowMin.y + rowH);
+            const float heartW = rowH;
+            const ImVec2 heartMin(rowMax.x - heartW, rowMin.y);
+            const ImVec2 heartMax(rowMax.x, rowMax.y);
+
+            const bool rowHovered = ImGui::IsMouseHoveringRect(rowMin, rowMax);
+            const bool heartHovered = ImGui::IsMouseHoveringRect(heartMin, heartMax);
+            const bool isFav = this->Pimpl->IsFavorite(e.FullPathUtf8);
+
+            const std::string label = "[DIR] " + e.NameUtf8;
+            const bool clicked = ImGui::Selectable(
+              label.c_str(), false, 0, ImVec2(std::max(24.f, rowW - heartW - 2.f), rowH));
+            const bool itemHovered = ImGui::IsItemHovered();
+            if (rowHovered || itemHovered)
+            {
+              anyItemHovered = true;
+            }
+
+            // Start drag candidate on LMB press on directory (not on heart)
+            if (itemHovered && !heartHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+              this->Pimpl->FolderDragCandidate = true;
+              this->Pimpl->FolderDragging = false;
+              this->Pimpl->DragFolderPathUtf8 = e.FullPathUtf8;
+              this->Pimpl->DragFolderNameUtf8 = e.NameUtf8;
+              this->Pimpl->DragStartMousePos = io.MousePos;
+            }
+
+            if (clicked && !wasDraggingFolder && !heartHovered)
             {
               pendingDirNav = e.FullPath;
             }
-            else
+
+            // Right-margin heart button when hovered or already favorited
+            if (rowHovered || isFav)
+            {
+              const ImVec2 hCenter((heartMin.x + heartMax.x) * 0.5f, (heartMin.y + heartMax.y) * 0.5f);
+              const ImU32 hCol = isFav
+                ? (heartHovered ? IM_COL32(255, 115, 130, 255) : IM_COL32(235, 82, 98, 255))
+                : (heartHovered ? IM_COL32(255, 130, 145, 255) : IM_COL32(195, 200, 215, 215));
+              DrawHeartIcon(drawList, hCenter, rowH * 0.62f, hCol, isFav);
+
+              if (heartHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+              {
+                pendingFavToggle = e.FullPathUtf8;
+              }
+            }
+
+            if (heartHovered)
+            {
+              ImGui::SetTooltip(isFav ? "Remove from Favorites" : "Add to Favorites");
+            }
+            else if (itemHovered && !this->Pimpl->FolderDragging)
+            {
+              ImGui::SetTooltip("%s\n(Drag onto viewport to load folder)", e.NameUtf8.c_str());
+            }
+          }
+          else
+          {
+            if (ImGui::Selectable(e.NameUtf8.c_str(), isActive))
             {
               this->Pimpl->ActiveFilePath = e.FullPathUtf8;
               this->Pimpl->PendingBrowserLoad = true;
               fileToLoad = e.FullPathUtf8;
             }
-          }
-          if (ImGui::IsItemHovered())
-          {
-            ImGui::SetTooltip("%s", e.NameUtf8.c_str());
+            if (ImGui::IsItemHovered())
+            {
+              anyItemHovered = true;
+              ImGui::SetTooltip("%s", e.NameUtf8.c_str());
+            }
           }
           ImGui::PopID();
         }
@@ -1159,7 +1764,48 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
         const int cols = std::max(1, static_cast<int>((availW + cellPad) / (cardW + cellPad)));
 
         int colIdx = 0;
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
+
+        // "../" card at the top of Grid view
+        if (hasParent)
+        {
+          ImGui::PushID("##ParentGridCard");
+          const ImVec2 cardMin = ImGui::GetCursorScreenPos();
+          const ImVec2 cardMax(cardMin.x + cardW, cardMin.y + cardH);
+          const bool clicked = ImGui::InvisibleButton("##parentCard", ImVec2(cardW, cardH));
+          const bool hovered = ImGui::IsItemHovered();
+          if (hovered)
+          {
+            anyItemHovered = true;
+          }
+          if (ImGui::IsRectVisible(cardMin, cardMax))
+          {
+            const ImU32 bgCol = hovered ? IM_COL32(70, 74, 86, 210) : IM_COL32(34, 36, 42, 200);
+            const ImU32 borderCol =
+              hovered ? IM_COL32(140, 145, 160, 220) : IM_COL32(65, 68, 78, 160);
+            drawList->AddRectFilled(cardMin, cardMax, bgCol, 5.f);
+            drawList->AddRect(cardMin, cardMax, borderCol, 5.f, 0, 1.f);
+
+            const ImVec2 imgMin(cardMin.x + 4.f, cardMin.y + 4.f);
+            const ImVec2 imgMax(imgMin.x + thumbPx, imgMin.y + thumbPx);
+            DrawUpFolderIcon(drawList, imgMin, thumbPx);
+
+            const ImVec2 textMin(cardMin.x + 4.f, imgMax.y + 3.f);
+            const ImVec2 textMax(cardMax.x - 4.f, cardMax.y - 2.f);
+            drawList->PushClipRect(textMin, textMax, true);
+            drawList->AddText(textMin, IM_COL32(235, 238, 245, 255), "../");
+            drawList->PopClipRect();
+          }
+          if (hovered)
+          {
+            ImGui::SetTooltip("Go up to %s", PathToUtf8(parentDir).c_str());
+          }
+          if (clicked)
+          {
+            pendingDirNav = parentDir;
+          }
+          ImGui::PopID();
+          colIdx = (colIdx + 1) % cols;
+        }
 
         for (size_t i = 0; i < this->Pimpl->Entries.size(); ++i)
         {
@@ -1178,10 +1824,31 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
           const ImVec2 cardMin = ImGui::GetCursorScreenPos();
           const ImVec2 cardMax(cardMin.x + cardW, cardMin.y + cardH);
 
+          const float heartBox = 22.f * scale;
+          const ImVec2 heartMin(cardMax.x - heartBox - 3.f, cardMin.y + 3.f);
+          const ImVec2 heartMax(cardMax.x - 3.f, cardMin.y + 3.f + heartBox);
+          const bool heartHovered = e.IsDirectory && ImGui::IsMouseHoveringRect(heartMin, heartMax);
+          const bool isFav = e.IsDirectory && this->Pimpl->IsFavorite(e.FullPathUtf8);
+
           const bool clicked = ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
           const bool hovered = ImGui::IsItemHovered();
+          if (hovered)
+          {
+            anyItemHovered = true;
+          }
           const bool visible = ImGui::IsRectVisible(cardMin, cardMax);
           const bool isActive = (!e.IsDirectory && e.FullPathUtf8 == this->Pimpl->ActiveFilePath);
+
+          // Begin drag candidate on LMB press over a folder card (outside the heart icon)
+          if (e.IsDirectory && hovered && !heartHovered &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+          {
+            this->Pimpl->FolderDragCandidate = true;
+            this->Pimpl->FolderDragging = false;
+            this->Pimpl->DragFolderPathUtf8 = e.FullPathUtf8;
+            this->Pimpl->DragFolderNameUtf8 = e.NameUtf8;
+            this->Pimpl->DragStartMousePos = io.MousePos;
+          }
 
           if (visible)
           {
@@ -1209,6 +1876,19 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
               const ImVec2 tabMax(fMin.x + fw * 0.42f, fMin.y + 2.f);
               drawList->AddRectFilled(tabMin, tabMax, IM_COL32(215, 175, 85, 240), 3.f);
               drawList->AddRectFilled(fMin, fMax, IM_COL32(232, 192, 98, 255), 4.f);
+
+              // Right-margin heart icon on hover (or always when favorited)
+              if (hovered || isFav)
+              {
+                const ImVec2 hCenter(
+                  (heartMin.x + heartMax.x) * 0.5f, (heartMin.y + heartMax.y) * 0.5f);
+                drawList->AddCircleFilled(
+                  hCenter, heartBox * 0.48f, IM_COL32(22, 24, 30, 190), 16);
+                const ImU32 hCol = isFav
+                  ? (heartHovered ? IM_COL32(255, 115, 130, 255) : IM_COL32(235, 82, 98, 255))
+                  : (heartHovered ? IM_COL32(255, 130, 145, 255) : IM_COL32(215, 220, 232, 235));
+                DrawHeartIcon(drawList, hCenter, heartBox * 0.62f, hCol, isFav);
+              }
             }
             else
             {
@@ -1241,16 +1921,35 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
             drawList->PopClipRect();
           }
 
-          if (hovered)
+          if (heartHovered)
           {
-            ImGui::SetTooltip("%s", e.NameUtf8.c_str());
+            ImGui::SetTooltip(isFav ? "Remove from Favorites" : "Add to Favorites");
           }
-
-          if (clicked)
+          else if (hovered && !this->Pimpl->FolderDragging)
           {
             if (e.IsDirectory)
             {
-              pendingDirNav = e.FullPath;
+              ImGui::SetTooltip("%s\n(Drag onto viewport to load folder)", e.NameUtf8.c_str());
+            }
+            else
+            {
+              ImGui::SetTooltip("%s", e.NameUtf8.c_str());
+            }
+          }
+
+          if (e.IsDirectory && heartHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+          {
+            pendingFavToggle = e.FullPathUtf8;
+            this->Pimpl->HeartClickConsumed = true;
+          }
+          else if (clicked)
+          {
+            if (e.IsDirectory)
+            {
+              if (!wasDraggingFolder && !heartHovered && !this->Pimpl->HeartClickConsumed)
+              {
+                pendingDirNav = e.FullPath;
+              }
             }
             else
             {
@@ -1265,12 +1964,37 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
         }
       }
 
+      // RMB on empty space inside the directory list navigates up
+      if (ImGui::IsWindowHovered() && !anyItemHovered &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+      {
+        goUpByRmb = true;
+      }
+
+      if (!pendingFavToggle.empty())
+      {
+        this->Pimpl->ToggleFavorite(pendingFavToggle);
+      }
       if (!pendingDirNav.empty())
       {
         this->Pimpl->NavigateTo(pendingDirNav);
       }
     }
     ImGui::EndChild();
+
+    // Also allow RMB on empty background space of the outer browser panel to go up
+    if (!goUpByRmb && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+    {
+      goUpByRmb = true;
+    }
+
+    if (goUpByRmb)
+    {
+      this->Pimpl->NavigateUp();
+    }
 
     // --- Footer: cache info + Clear Cache ---
     ImGui::Separator();
@@ -1293,31 +2017,128 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
   ImGui::End();
   ImGui::PopStyleVar();
 
-  // Subtle right-edge drag handle to resize the sidebar
+  // --- Inner Border Splitter + Centered "<>" Grip (LMB drag to resize, Alt+LMB to flip side) ---
+  const float borderX = this->Pimpl->DockedRight ? panelX : this->Pimpl->PanelWidth;
   const float handleW = 6.f;
-  ImGui::SetNextWindowPos(ImVec2(this->Pimpl->PanelWidth - handleW * 0.5f, 0.f), ImGuiCond_Always);
+  ImGui::SetNextWindowPos(ImVec2(borderX - handleW * 0.5f, 0.f), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ImVec2(handleW, viewport->WorkSize.y), ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
   ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.f, 0.f, 0.f, 0.f));
   const ImGuiWindowFlags handleFlags = ImGuiWindowFlags_NoDecoration |
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollbar;
+
+  bool flipDockRequested = false;
+
   if (ImGui::Begin("##FileBrowserSplitter", nullptr, handleFlags))
   {
     ImGui::InvisibleButton("##SplitterDrag", ImVec2(handleW, viewport->WorkSize.y));
-    if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+    const bool splitHovered = ImGui::IsItemHovered();
+    const bool splitActive = ImGui::IsItemActive();
+    if (splitHovered || splitActive)
     {
       ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
-    if (ImGui::IsItemActive())
+    if (splitHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && IsAltKeyDown(io))
     {
+      flipDockRequested = true;
+    }
+    else if (splitActive && !IsAltKeyDown(io))
+    {
+      const float delta = this->Pimpl->DockedRight ? -io.MouseDelta.x : io.MouseDelta.x;
       this->Pimpl->PanelWidth =
-        std::clamp(this->Pimpl->PanelWidth + io.MouseDelta.x, MIN_PANEL_WIDTH, maxAllowedWidth);
+        std::clamp(this->Pimpl->PanelWidth + delta, MIN_PANEL_WIDTH, maxAllowedWidth);
+    }
+    if (ImGui::IsItemDeactivated())
+    {
+      this->Pimpl->SaveState();
     }
   }
   ImGui::End();
+
+  // Visible "<>" grip pill centered vertically on the inner border
+  const float gripW = 24.f * scale;
+  const float gripH = 34.f * scale;
+  const float gripX = std::clamp(borderX - gripW * 0.5f, 0.f, viewport->WorkSize.x - gripW);
+  const float gripY = std::max(0.f, (viewport->WorkSize.y - gripH) * 0.5f);
+  ImGui::SetNextWindowPos(ImVec2(gripX, gripY), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(gripW, gripH), ImGuiCond_Always);
+  if (ImGui::Begin("##FileBrowserGrip", nullptr, handleFlags))
+  {
+    ImGui::InvisibleButton("##GripHandle", ImVec2(gripW, gripH));
+    const bool gripHovered = ImGui::IsItemHovered();
+    const bool gripActive = ImGui::IsItemActive();
+    if (gripHovered || gripActive)
+    {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    }
+    if (gripHovered)
+    {
+      ImGui::SetTooltip("Drag (LMB) to resize panel\nAlt+LMB to move to %s side",
+        this->Pimpl->DockedRight ? "left" : "right");
+    }
+
+    const ImVec2 gMin = ImGui::GetItemRectMin();
+    const ImVec2 gMax = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 fillCol = gripActive
+      ? IM_COL32(78, 128, 200, 245)
+      : (gripHovered ? IM_COL32(62, 68, 84, 245) : IM_COL32(38, 41, 50, 235));
+    const ImU32 strokeCol =
+      (gripHovered || gripActive) ? IM_COL32(150, 195, 255, 255) : IM_COL32(95, 102, 120, 220);
+    dl->AddRectFilled(gMin, gMax, fillCol, 5.f);
+    dl->AddRect(gMin, gMax, strokeCol, 5.f, 0, 1.f);
+
+    const char* gripText = "<>";
+    const ImVec2 tSz = ImGui::CalcTextSize(gripText);
+    dl->AddText(ImVec2(gMin.x + (gripW - tSz.x) * 0.5f, gMin.y + (gripH - tSz.y) * 0.5f),
+      IM_COL32(235, 240, 250, 255), gripText);
+
+    if (gripHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && IsAltKeyDown(io))
+    {
+      flipDockRequested = true;
+    }
+    else if (gripActive && !IsAltKeyDown(io))
+    {
+      const float delta = this->Pimpl->DockedRight ? -io.MouseDelta.x : io.MouseDelta.x;
+      this->Pimpl->PanelWidth =
+        std::clamp(this->Pimpl->PanelWidth + delta, MIN_PANEL_WIDTH, maxAllowedWidth);
+    }
+    if (ImGui::IsItemDeactivated())
+    {
+      this->Pimpl->SaveState();
+    }
+  }
+  ImGui::End();
+
+  if (flipDockRequested)
+  {
+    this->Pimpl->DockedRight = !this->Pimpl->DockedRight;
+    this->Pimpl->SaveState();
+  }
+
+  // Draw floating drag badge while dragging a folder onto the 3D viewport
+  if (this->Pimpl->FolderDragging && !droppedFolderThisFrame)
+  {
+    const bool overViewport =
+      (io.MousePos.x < panelX) || (io.MousePos.x > panelX + this->Pimpl->PanelWidth);
+    const std::string badge = (overViewport ? "Drop to load folder: " : "Drag to viewport: ") +
+      this->Pimpl->DragFolderNameUtf8;
+    const ImVec2 textSz = ImGui::CalcTextSize(badge.c_str());
+    const ImVec2 pad(8.f * scale, 5.f * scale);
+    const ImVec2 bMin(io.MousePos.x + 14.f, io.MousePos.y + 14.f);
+    const ImVec2 bMax(bMin.x + textSz.x + pad.x * 2.f, bMin.y + textSz.y + pad.y * 2.f);
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    fg->AddRectFilled(
+      bMin, bMax, overViewport ? IM_COL32(34, 96, 58, 235) : IM_COL32(34, 38, 48, 230), 5.f);
+    fg->AddRect(
+      bMin, bMax, overViewport ? IM_COL32(110, 230, 150, 255) : IM_COL32(130, 145, 175, 230), 5.f);
+    fg->AddText(ImVec2(bMin.x + pad.x, bMin.y + pad.y), IM_COL32(245, 248, 252, 255), badge.c_str());
+  }
+
   ImGui::PopStyleColor(6);
-  ImGui::PopStyleVar();
+  ImGui::PopStyleVar(2);
 
   return fileToLoad;
 }
