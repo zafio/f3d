@@ -859,6 +859,7 @@ struct F3DFileBrowser::Internals
   bool GridView = true;
   bool ShowAllFiles = false;
   bool PendingClearCache = false;
+  bool PendingBrowserLoad = false;
   float PanelWidth = 280.f;
   float ThumbSize = 96.f;
 
@@ -917,7 +918,10 @@ void F3DFileBrowser::SetActiveFilePath(const std::string& filePath)
   const bool changed = (this->Pimpl->ActiveFilePath != normalized);
   this->Pimpl->ActiveFilePath = normalized;
 
-  if (!this->Pimpl->HasSyncedInitialFile || changed)
+  const bool fromBrowserClick = this->Pimpl->PendingBrowserLoad;
+  this->Pimpl->PendingBrowserLoad = false;
+
+  if (!fromBrowserClick && (!this->Pimpl->HasSyncedInitialFile || changed))
   {
     const fs::path parent = (ec ? p : canonical).parent_path();
     if (!parent.empty() && parent != this->Pimpl->CurrentDir)
@@ -1132,6 +1136,7 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
             else
             {
               this->Pimpl->ActiveFilePath = e.FullPathUtf8;
+              this->Pimpl->PendingBrowserLoad = true;
               fileToLoad = e.FullPathUtf8;
             }
           }
@@ -1250,6 +1255,7 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
             else
             {
               this->Pimpl->ActiveFilePath = e.FullPathUtf8;
+              this->Pimpl->PendingBrowserLoad = true;
               fileToLoad = e.FullPathUtf8;
             }
           }

@@ -13,7 +13,7 @@
       "hdri-ambient": false,
       "blending": "none",
       "animation-progress": "advanced",
-      "remove-empty-file-groups": true,
+      "remove-empty-file-groups": false,
       "dpi-aware": false,
       "notifications": true
     }

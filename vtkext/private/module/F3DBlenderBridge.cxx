@@ -10,7 +10,9 @@
 #include <cwchar>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -188,21 +190,109 @@ std::uint64_t ReadU64(const unsigned char* p, bool bigEndian)
     (static_cast<std::uint64_t>(ReadU32(p + 4, false)) << 32);
 }
 
-bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
-  const fs::path& tmpGlbPath, const std::atomic<bool>* stopFlag)
+fs::path EnsureExportScript(const fs::path& cacheDir)
 {
-  // Works with Blender 3.x / 4.x / 4.5+ (gltf2 exporter is built-in even with --factory-startup)
-  constexpr const char* pyScript =
-    "import bpy, sys; "
-    "bpy.ops.export_scene.gltf(filepath=sys.argv[-1], export_format='GLB', export_apply=True)";
+  const fs::path scriptPath = cacheDir / "f3d_export_glb_v2.py";
+  static constexpr const char* scriptBody =
+    "import bpy, os, sys, traceback\n"
+    "\n"
+    "out_path = sys.argv[-1]\n"
+    "try:\n"
+    "    obj = bpy.context.active_object\n"
+    "    if obj is not None and getattr(obj, 'mode', 'OBJECT') != 'OBJECT':\n"
+    "        bpy.ops.object.mode_set(mode='OBJECT')\n"
+    "except Exception:\n"
+    "    pass\n"
+    "\n"
+    "attempts = [\n"
+    "    {'filepath': out_path, 'export_format': 'GLB', 'export_apply': True},\n"
+    "    {'filepath': out_path, 'export_format': 'GLB', 'export_apply': False},\n"
+    "    {'filepath': out_path, 'export_format': 'GLB', 'export_apply': False, 'export_materials': 'NONE'},\n"
+    "]\n"
+    "\n"
+    "last_err = ''\n"
+    "for kwargs in attempts:\n"
+    "    try:\n"
+    "        if os.path.exists(out_path):\n"
+    "            os.remove(out_path)\n"
+    "        bpy.ops.export_scene.gltf(**kwargs)\n"
+    "        if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:\n"
+    "            sys.exit(0)\n"
+    "    except Exception:\n"
+    "        last_err = traceback.format_exc()\n"
+    "\n"
+    "if last_err:\n"
+    "    try:\n"
+    "        err_path = os.path.join(os.path.dirname(out_path), 'last_blender_error.txt')\n"
+    "        with open(err_path, 'w', encoding='utf-8') as f:\n"
+    "            f.write(last_err)\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    sys.stderr.write(last_err)\n"
+    "sys.exit(1)\n";
+
+  std::error_code ec;
+  if (!fs::is_regular_file(scriptPath, ec) || fs::file_size(scriptPath, ec) == 0)
+  {
+    std::ofstream out(scriptPath, std::ios::binary | std::ios::trunc);
+    if (out)
+    {
+      out.write(scriptBody, static_cast<std::streamsize>(std::strlen(scriptBody)));
+    }
+  }
+  return scriptPath;
+}
+
+std::string ReadLastBlenderError(const fs::path& cacheDir)
+{
+  const fs::path errPath = cacheDir / "last_blender_error.txt";
+  std::ifstream in(errPath);
+  if (!in)
+  {
+    return {};
+  }
+  std::string line;
+  std::string lastNonEmpty;
+  while (std::getline(in, line))
+  {
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+    {
+      line.pop_back();
+    }
+    if (!line.empty())
+    {
+      lastNonEmpty = line;
+    }
+  }
+  return lastNonEmpty;
+}
+
+std::shared_ptr<std::mutex> GetKeyMutex(const std::string& key)
+{
+  static std::mutex mapMutex;
+  static std::unordered_map<std::string, std::weak_ptr<std::mutex>> keyMutexes;
+  std::lock_guard<std::mutex> lock(mapMutex);
+  auto& weak = keyMutexes[key];
+  std::shared_ptr<std::mutex> sp = weak.lock();
+  if (!sp)
+  {
+    sp = std::make_shared<std::mutex>();
+    weak = sp;
+  }
+  return sp;
+}
+
+bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
+  const fs::path& scriptPath, const fs::path& tmpGlbPath, const std::atomic<bool>* stopFlag)
+{
+  const unsigned int maxSlices = (stopFlag != nullptr) ? 450u : 1200u;
 
 #ifdef _WIN32
-  std::wstring pyScriptW(pyScript, pyScript + std::strlen(pyScript));
   std::wostringstream cmd;
   cmd << L"\"" << blenderExe.wstring() << L"\""
       << L" --background --factory-startup"
       << L" \"" << blendPath.wstring() << L"\""
-      << L" --python-expr \"" << pyScriptW << L"\""
+      << L" --python \"" << scriptPath.wstring() << L"\""
       << L" -- \"" << tmpGlbPath.wstring() << L"\"";
 
   std::wstring cmdLine = cmd.str();
@@ -210,8 +300,8 @@ bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
-
   PROCESS_INFORMATION pi{};
+
   const BOOL ok = CreateProcessW(blenderExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
     CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi);
   if (!ok)
@@ -219,11 +309,9 @@ bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
     return false;
   }
 
-  // Allow up to 60 seconds for heavier .blend files
   constexpr DWORD sliceMs = 100;
-  constexpr DWORD maxSlices = 600;
   bool finished = false;
-  for (DWORD i = 0; i < maxSlices; ++i)
+  for (DWORD i = 0; i < static_cast<DWORD>(maxSlices); ++i)
   {
     if (stopFlag && stopFlag->load())
     {
@@ -253,6 +341,7 @@ bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
 #else
   const std::string exeStr = blenderExe.string();
   const std::string blendStr = blendPath.string();
+  const std::string scriptStr = scriptPath.string();
   const std::string outStr = tmpGlbPath.string();
 
   const pid_t pid = fork();
@@ -267,8 +356,8 @@ bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
       const_cast<char*>("--background"),
       const_cast<char*>("--factory-startup"),
       const_cast<char*>(blendStr.c_str()),
-      const_cast<char*>("--python-expr"),
-      const_cast<char*>(pyScript),
+      const_cast<char*>("--python"),
+      const_cast<char*>(scriptStr.c_str()),
       const_cast<char*>("--"),
       const_cast<char*>(outStr.c_str()),
       nullptr
@@ -278,7 +367,7 @@ bool RunBlenderExportGlb(const fs::path& blenderExe, const fs::path& blendPath,
   }
 
   int status = 0;
-  for (int i = 0; i < 600; ++i)
+  for (unsigned int i = 0; i < maxSlices; ++i)
   {
     if (stopFlag && stopFlag->load())
     {
@@ -493,11 +582,11 @@ void F3DBlenderBridge::GetBlendCacheStats(std::size_t& outCount, std::uintmax_t&
 fs::path F3DBlenderBridge::ConvertToCachedGlb(
   const fs::path& blendPath, std::string& errorOut, const std::atomic<bool>* stopFlag)
 {
-  static std::mutex convertMutex;
-  std::lock_guard<std::mutex> lock(convertMutex);
-
   const fs::path cacheDir = GetBlendCacheDir();
   const std::string key = MakeBlendCacheKey(blendPath);
+  const std::shared_ptr<std::mutex> keyLock = GetKeyMutex(key);
+  std::lock_guard<std::mutex> lock(*keyLock);
+
   const fs::path cachedGlb = cacheDir / (key + ".glb");
 
   std::error_code ec;
@@ -513,13 +602,17 @@ fs::path F3DBlenderBridge::ConvertToCachedGlb(
     return {};
   }
 
+  const fs::path scriptPath = EnsureExportScript(cacheDir);
   const fs::path tmpGlb = cacheDir / (key + ".tmp.glb");
   fs::remove(tmpGlb, ec);
 
-  if (!RunBlenderExportGlb(blenderExe, blendPath, tmpGlb, stopFlag))
+  if (!RunBlenderExportGlb(blenderExe, blendPath, scriptPath, tmpGlb, stopFlag))
   {
     fs::remove(tmpGlb, ec);
-    errorOut = "Blender failed to export .blend file to GLB";
+    const std::string detail = ReadLastBlenderError(cacheDir);
+    errorOut = detail.empty()
+      ? "Blender failed to export .blend file to GLB"
+      : ("Blender export failed: " + detail);
     return {};
   }
 
