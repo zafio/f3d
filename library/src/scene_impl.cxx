@@ -1064,7 +1064,7 @@ scene_info_t scene_impl::getSceneInfo() const
 //----------------------------------------------------------------------------
 f3d::file_availability scene_impl::supports(const fs::path& filePath)
 {
-  if (F3DBlenderBridge::IsBlendFile(filePath) && !F3DBlenderBridge::FindBlenderExecutable().empty())
+  if (F3DBlenderBridge::IsBlendFile(filePath))
   {
     return f3d::file_availability::SUPPORTED;
   }

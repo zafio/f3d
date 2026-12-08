@@ -58,7 +58,9 @@ jobs:
       - name: Build & Install F3D
         shell: bash
         working-directory: ${{ github.workspace }}/build
-        run: cmake --build . --parallel 4 --config Release --target install
+        run: |
+          cmake --build . --parallel 4 --config Release --target f3d
+          cmake --build . --parallel 4 --config Release --target install
 
       - name: Package Portable Windows ZIP
         shell: pwsh

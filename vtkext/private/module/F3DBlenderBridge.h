@@ -22,11 +22,17 @@ public:
   static bool IsBlendFile(const std::filesystem::path& filePath);
 
   /**
-   * Locate the installed Blender executable (checks F3D_BLENDER_PATH, PATH,
-   * Windows registry blendfile association, and Program Files\Blender Foundation).
+   * Locate the installed Blender executable (checks saved blender_path.txt, F3D_BLENDER_PATH,
+   * PATH, Windows registry/Uninstall/UserChoice associations, and all local drives).
    * Returns an empty path if Blender is not found.
    */
   static std::filesystem::path FindBlenderExecutable();
+
+  /**
+   * Manually set and persist the path to blender.exe (or the folder containing blender.exe).
+   * Returns true if the path resolved to an existing executable.
+   */
+  static bool SetBlenderExecutable(const std::filesystem::path& exeOrDirPath);
 
   /**
    * Directory used to store converted .glb cache files.

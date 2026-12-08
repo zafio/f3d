@@ -8,6 +8,7 @@
 #include "utils.h"
 #include "window_impl.h"
 
+#include "F3DBlenderBridge.h"
 #include "vtkF3DConsoleOutputWindow.h"
 
 #if F3D_MODULE_UI
@@ -1740,6 +1741,45 @@ interactor& interactor_impl::initCommands()
     },
     command_documentation_t{
       "reload_user_hotkeys", "re-apply custom hotkeys saved via Ctrl+H command palette" });
+
+  this->addCommand(
+    "set_blender_path",
+    [&](const std::vector<std::string>& args)
+    {
+      if (args.empty())
+      {
+        const fs::path cur = F3DBlenderBridge::FindBlenderExecutable();
+        log::info(cur.empty() ? "Blender executable not detected yet."
+                              : ("Detected Blender: " + cur.string()));
+        return;
+      }
+      std::string unquoted;
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        if (i > 0)
+        {
+          unquoted.push_back(' ');
+        }
+        unquoted += args[i];
+      }
+      if (unquoted.size() >= 2 && unquoted.front() == '"' && unquoted.back() == '"')
+      {
+        unquoted = unquoted.substr(1, unquoted.size() - 2);
+      }
+      if (F3DBlenderBridge::SetBlenderExecutable(fs::path(unquoted)))
+      {
+        const std::string found = F3DBlenderBridge::FindBlenderExecutable().string();
+        log::info("Blender path saved: ", found);
+        this->triggerNotification("Blender path saved", found);
+      }
+      else
+      {
+        log::error("Could not find blender.exe at: ", unquoted);
+        this->triggerNotification("Invalid Blender path", unquoted);
+      }
+    },
+    command_documentation_t{
+      "set_blender_path path", "set and save the path to blender.exe (or its folder)" });
 
   return *this;
 }

@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -76,35 +78,120 @@ std::wstring GetEnvVarW(const wchar_t* name)
   return buf;
 }
 
-fs::path ParseExeFromCommandString(const std::wstring& cmd)
+std::wstring TrimW(std::wstring s)
 {
+  while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\r' || s.front() == L'\n'))
+  {
+    s.erase(s.begin());
+  }
+  while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n'))
+  {
+    s.pop_back();
+  }
+  return s;
+}
+
+std::wstring ExpandEnvW(const std::wstring& input)
+{
+  if (input.find(L'%') == std::wstring::npos)
+  {
+    return input;
+  }
+  const DWORD needed = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
+  if (needed == 0 || needed > 32768)
+  {
+    return input;
+  }
+  std::wstring out(needed, L'\0');
+  const DWORD written = ExpandEnvironmentStringsW(input.c_str(), out.data(), needed);
+  if (written == 0)
+  {
+    return input;
+  }
+  out.resize(wcsnlen(out.c_str(), out.size()));
+  return out;
+}
+
+fs::path ResolveBlenderExeW(std::wstring raw)
+{
+  raw = TrimW(std::move(raw));
+  if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"')
+  {
+    raw = raw.substr(1, raw.size() - 2);
+  }
+  raw = ExpandEnvW(raw);
+  if (raw.empty())
+  {
+    return {};
+  }
+
+  std::error_code ec;
+  fs::path p(raw);
+  if (fs::is_directory(p, ec))
+  {
+    p = p / L"blender.exe";
+  }
+
+  // Prefer blender.exe over blender-launcher.exe because blender-launcher spawns detached
+  // and exits immediately before background GLB export finishes.
+  const std::string fnameLower = ToLowerAscii(PathToUtf8(p.filename()));
+  if (fnameLower == "blender-launcher.exe")
+  {
+    const fs::path sibling = p.parent_path() / L"blender.exe";
+    ec.clear();
+    if (fs::is_regular_file(sibling, ec))
+    {
+      return sibling;
+    }
+  }
+
+  ec.clear();
+  if (fs::is_regular_file(p, ec))
+  {
+    return p;
+  }
+  return {};
+}
+
+fs::path ParseExeFromCommandString(const std::wstring& cmdRaw)
+{
+  const std::wstring cmd = TrimW(ExpandEnvW(cmdRaw));
   if (cmd.empty())
   {
     return {};
   }
-  std::wstring exe;
   if (cmd.front() == L'"')
   {
     const size_t endQuote = cmd.find(L'"', 1);
     if (endQuote != std::wstring::npos)
     {
-      exe = cmd.substr(1, endQuote - 1);
+      if (fs::path p = ResolveBlenderExeW(cmd.substr(1, endQuote - 1)); !p.empty())
+      {
+        return p;
+      }
     }
   }
-  else
+
+  // Handle unquoted paths that may contain spaces (e.g. C:\Program Files\...\blender.exe "%1")
+  std::wstring lower = cmd;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+    [](wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c; });
+  size_t pos = 0;
+  while ((pos = lower.find(L".exe", pos)) != std::wstring::npos)
   {
-    const size_t spacePos = cmd.find(L' ');
-    exe = (spacePos == std::wstring::npos) ? cmd : cmd.substr(0, spacePos);
+    const std::wstring candidate = cmd.substr(0, pos + 4);
+    if (fs::path p = ResolveBlenderExeW(candidate); !p.empty())
+    {
+      return p;
+    }
+    pos += 4;
   }
-  std::error_code ec;
-  if (!exe.empty() && fs::is_regular_file(fs::path(exe), ec))
-  {
-    return fs::path(exe);
-  }
-  return {};
+
+  const size_t spacePos = cmd.find(L' ');
+  return ResolveBlenderExeW((spacePos == std::wstring::npos) ? cmd : cmd.substr(0, spacePos));
 }
 
-fs::path QueryRegistryBlenderCommand(HKEY root, const wchar_t* subKey)
+std::wstring QueryRegistryStringW(HKEY root, const wchar_t* subKey, const wchar_t* valueName = nullptr)
 {
   HKEY hKey = nullptr;
   if (RegOpenKeyExW(root, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
@@ -113,20 +200,175 @@ fs::path QueryRegistryBlenderCommand(HKEY root, const wchar_t* subKey)
   }
   DWORD type = 0;
   DWORD bytes = 0;
-  fs::path result;
-  if (RegQueryValueExW(hKey, nullptr, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+  std::wstring result;
+  if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
     (type == REG_SZ || type == REG_EXPAND_SZ) && bytes > 0)
   {
     std::wstring val(bytes / sizeof(wchar_t) + 1, L'\0');
-    if (RegQueryValueExW(hKey, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(val.data()),
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(val.data()),
           &bytes) == ERROR_SUCCESS)
     {
       val.resize(wcsnlen(val.c_str(), val.size()));
-      result = ParseExeFromCommandString(val);
+      result = std::move(val);
     }
   }
   RegCloseKey(hKey);
   return result;
+}
+
+fs::path QueryRegistryBlenderCommand(HKEY root, const wchar_t* subKey)
+{
+  const std::wstring val = QueryRegistryStringW(root, subKey, nullptr);
+  return val.empty() ? fs::path{} : ParseExeFromCommandString(val);
+}
+
+fs::path QueryRegistryProgIdCommand(const std::wstring& progId)
+{
+  if (progId.empty())
+  {
+    return {};
+  }
+  const std::wstring openKey = progId + L"\\shell\\open\\command";
+  if (fs::path p = QueryRegistryBlenderCommand(HKEY_CLASSES_ROOT, openKey.c_str()); !p.empty())
+  {
+    return p;
+  }
+  const std::wstring clsKey = L"Software\\Classes\\" + openKey;
+  if (fs::path p = QueryRegistryBlenderCommand(HKEY_CURRENT_USER, clsKey.c_str()); !p.empty())
+  {
+    return p;
+  }
+  const std::wstring lmKey = L"SOFTWARE\\Classes\\" + openKey;
+  return QueryRegistryBlenderCommand(HKEY_LOCAL_MACHINE, lmKey.c_str());
+}
+
+void ScanUninstallKeyForBlender(HKEY root, const wchar_t* uninstallKey, std::vector<fs::path>& out)
+{
+  HKEY hUninst = nullptr;
+  if (RegOpenKeyExW(root, uninstallKey, 0, KEY_READ, &hUninst) != ERROR_SUCCESS)
+  {
+    return;
+  }
+  wchar_t subName[256];
+  for (DWORD idx = 0;; ++idx)
+  {
+    DWORD nameLen = 256;
+    if (RegEnumKeyExW(hUninst, idx, subName, &nameLen, nullptr, nullptr, nullptr, nullptr) !=
+      ERROR_SUCCESS)
+    {
+      break;
+    }
+    const std::wstring fullSub = std::wstring(uninstallKey) + L"\\" + std::wstring(subName, nameLen);
+    const std::wstring disp = QueryRegistryStringW(root, fullSub.c_str(), L"DisplayName");
+    if (ToLowerAscii(WideToUtf8(disp)).find("blender") == std::string::npos)
+    {
+      continue;
+    }
+    if (fs::path p = ResolveBlenderExeW(QueryRegistryStringW(root, fullSub.c_str(), L"InstallLocation"));
+        !p.empty())
+    {
+      out.push_back(std::move(p));
+      continue;
+    }
+    if (fs::path p = ParseExeFromCommandString(QueryRegistryStringW(root, fullSub.c_str(), L"DisplayIcon"));
+        !p.empty())
+    {
+      out.push_back(std::move(p));
+    }
+  }
+  RegCloseKey(hUninst);
+}
+
+void ScanSteamLibrariesForBlender(std::vector<fs::path>& out)
+{
+  std::vector<fs::path> steamRoots;
+  for (const auto& [root, subKey, valName] : {
+         std::make_tuple(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath"),
+         std::make_tuple(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath"),
+         std::make_tuple(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath"),
+       })
+  {
+    const std::wstring sp = TrimW(QueryRegistryStringW(root, subKey, valName));
+    if (!sp.empty())
+    {
+      steamRoots.emplace_back(sp);
+    }
+  }
+
+  const std::wstring pf86 = GetEnvVarW(L"ProgramFiles(x86)");
+  if (!pf86.empty())
+  {
+    steamRoots.push_back(fs::path(pf86) / L"Steam");
+  }
+
+  for (const fs::path& steamRoot : steamRoots)
+  {
+    if (fs::path exe = ResolveBlenderExeW(
+          (steamRoot / L"steamapps" / L"common" / L"Blender" / L"blender.exe").wstring());
+        !exe.empty())
+    {
+      out.push_back(std::move(exe));
+    }
+
+    // Parse Steam's libraryfolders.vdf to find Blender installed in secondary Steam library drives
+    const fs::path vdfPath = steamRoot / L"steamapps" / L"libraryfolders.vdf";
+    std::ifstream in(vdfPath);
+    if (!in)
+    {
+      continue;
+    }
+    std::string line;
+    while (std::getline(in, line))
+    {
+      const std::string lower = ToLowerAscii(line);
+      const size_t keyPos = lower.find("\"path\"");
+      if (keyPos == std::string::npos)
+      {
+        continue;
+      }
+      const size_t q1 = line.find('"', keyPos + 6);
+      if (q1 == std::string::npos)
+      {
+        continue;
+      }
+      const size_t q2 = line.find('"', q1 + 1);
+      if (q2 == std::string::npos || q2 <= q1 + 1)
+      {
+        continue;
+      }
+      std::string rawPath = line.substr(q1 + 1, q2 - q1 - 1);
+      // Unescape VDF double backslashes (e.g. "D:\\SteamLibrary" -> "D:\SteamLibrary")
+      std::string unescaped;
+      unescaped.reserve(rawPath.size());
+      for (size_t i = 0; i < rawPath.size(); ++i)
+      {
+        if (rawPath[i] == '\\' && i + 1 < rawPath.size() && rawPath[i + 1] == '\\')
+        {
+          unescaped.push_back('\\');
+          ++i;
+        }
+        else
+        {
+          unescaped.push_back(rawPath[i]);
+        }
+      }
+      const int wlen = MultiByteToWideChar(
+        CP_UTF8, 0, unescaped.data(), static_cast<int>(unescaped.size()), nullptr, 0);
+      if (wlen <= 0)
+      {
+        continue;
+      }
+      std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+      MultiByteToWideChar(
+        CP_UTF8, 0, unescaped.data(), static_cast<int>(unescaped.size()), wpath.data(), wlen);
+      if (fs::path libExe = ResolveBlenderExeW(
+            (fs::path(wpath) / L"steamapps" / L"common" / L"Blender" / L"blender.exe").wstring());
+          !libExe.empty())
+      {
+        out.push_back(std::move(libExe));
+      }
+    }
+  }
 }
 #else
 std::string PathToUtf8(const fs::path& p)
@@ -395,28 +637,122 @@ bool F3DBlenderBridge::IsBlendFile(const fs::path& filePath)
   return ToLowerAscii(PathToUtf8(filePath.extension())) == ".blend";
 }
 
+namespace
+{
+std::mutex& GetFindMutex()
+{
+  static std::mutex m;
+  return m;
+}
+
+fs::path& GetCachedBlenderExe()
+{
+  static fs::path cached;
+  return cached;
+}
+
+fs::path GetBlenderPathConfigFile()
+{
+  return F3DBlenderBridge::GetBlendCacheDir().parent_path() / "blender_path.txt";
+}
+
+fs::path ReadSavedBlenderPath()
+{
+  std::ifstream in(GetBlenderPathConfigFile());
+  if (!in)
+  {
+    return {};
+  }
+  std::string line;
+  if (!std::getline(in, line))
+  {
+    return {};
+  }
+  while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
+  {
+    line.pop_back();
+  }
+  if (line.empty())
+  {
+    return {};
+  }
+#ifdef _WIN32
+  const int len = MultiByteToWideChar(
+    CP_UTF8, 0, line.data(), static_cast<int>(line.size()), nullptr, 0);
+  if (len <= 0)
+  {
+    return {};
+  }
+  std::wstring wide(static_cast<size_t>(len), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), wide.data(), len);
+  return ResolveBlenderExeW(wide);
+#else
+  std::error_code ec;
+  fs::path p(line);
+  if (fs::is_directory(p, ec))
+  {
+    p = p / "blender";
+  }
+  return fs::is_regular_file(p, ec) ? p : fs::path{};
+#endif
+}
+}
+
+//----------------------------------------------------------------------------
+bool F3DBlenderBridge::SetBlenderExecutable(const fs::path& exeOrDirPath)
+{
+  std::lock_guard<std::mutex> lock(GetFindMutex());
+#ifdef _WIN32
+  const fs::path resolved = ResolveBlenderExeW(exeOrDirPath.wstring());
+#else
+  std::error_code ec;
+  fs::path candidate = exeOrDirPath;
+  if (fs::is_directory(candidate, ec))
+  {
+    candidate = candidate / "blender";
+  }
+  const fs::path resolved = fs::is_regular_file(candidate, ec) ? candidate : fs::path{};
+#endif
+  if (resolved.empty())
+  {
+    return false;
+  }
+  GetCachedBlenderExe() = resolved;
+  const fs::path cfg = GetBlenderPathConfigFile();
+  std::error_code dirEc;
+  fs::create_directories(cfg.parent_path(), dirEc);
+  std::ofstream out(cfg, std::ios::trunc);
+  if (out)
+  {
+    out << PathToUtf8(resolved) << "\n";
+  }
+  return true;
+}
+
 //----------------------------------------------------------------------------
 fs::path F3DBlenderBridge::FindBlenderExecutable()
 {
-  static std::mutex findMutex;
-  static bool searched = false;
-  static fs::path cachedExe;
-
-  std::lock_guard<std::mutex> lock(findMutex);
-  if (searched)
+  std::lock_guard<std::mutex> lock(GetFindMutex());
+  fs::path& cachedExe = GetCachedBlenderExe();
+  std::error_code ec;
+  if (!cachedExe.empty() && fs::is_regular_file(cachedExe, ec))
   {
     return cachedExe;
   }
-  searched = true;
+  cachedExe.clear();
 
-  std::error_code ec;
+  // 0. Saved manual override in %LOCALAPPDATA%\f3d\blender_path.txt
+  if (fs::path saved = ReadSavedBlenderPath(); !saved.empty())
+  {
+    cachedExe = std::move(saved);
+    return cachedExe;
+  }
 
 #ifdef _WIN32
-  // 1. Explicit override via F3D_BLENDER_PATH
-  const std::wstring envOverride = GetEnvVarW(L"F3D_BLENDER_PATH");
-  if (!envOverride.empty() && fs::is_regular_file(fs::path(envOverride), ec))
+  // 1. Explicit override via F3D_BLENDER_PATH (accepts exe or folder)
+  if (fs::path envExe = ResolveBlenderExeW(GetEnvVarW(L"F3D_BLENDER_PATH")); !envExe.empty())
   {
-    cachedExe = fs::path(envOverride);
+    cachedExe = std::move(envExe);
     return cachedExe;
   }
 
@@ -427,31 +763,82 @@ fs::path F3DBlenderBridge::FindBlenderExecutable()
   if (foundLen > 0 && foundLen < foundPath.size())
   {
     foundPath.resize(foundLen);
-    cachedExe = fs::path(foundPath);
-    return cachedExe;
+    if (fs::path pathExe = ResolveBlenderExeW(foundPath); !pathExe.empty())
+    {
+      cachedExe = std::move(pathExe);
+      return cachedExe;
+    }
   }
 
-  // 3. Windows file association registry (picks up registered Blender 4.5 directly)
-  if (fs::path regExe = QueryRegistryBlenderCommand(HKEY_CLASSES_ROOT, L"blendfile\\shell\\open\\command");
+  // 3. Windows file association registry (UserChoice ProgId, .blend ProgId, blendfile, App Paths)
+  if (fs::path regExe = QueryRegistryProgIdCommand(QueryRegistryStringW(
+        HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.blend\\UserChoice",
+        L"ProgId"));
       !regExe.empty())
   {
-    cachedExe = regExe;
+    cachedExe = std::move(regExe);
     return cachedExe;
   }
-  if (fs::path regExe = QueryRegistryBlenderCommand(
-        HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\blendfile\\shell\\open\\command");
+  if (fs::path regExe = QueryRegistryProgIdCommand(QueryRegistryStringW(HKEY_CLASSES_ROOT, L".blend"));
       !regExe.empty())
   {
-    cachedExe = regExe;
+    cachedExe = std::move(regExe);
     return cachedExe;
+  }
+  for (const auto& [root, subKey] : {
+         std::make_pair(HKEY_CLASSES_ROOT, L"blendfile\\shell\\open\\command"),
+         std::make_pair(HKEY_CURRENT_USER, L"Software\\Classes\\blendfile\\shell\\open\\command"),
+         std::make_pair(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\blendfile\\shell\\open\\command"),
+         std::make_pair(HKEY_CLASSES_ROOT, L"Applications\\blender.exe\\shell\\open\\command"),
+       })
+  {
+    if (fs::path regExe = QueryRegistryBlenderCommand(root, subKey); !regExe.empty())
+    {
+      cachedExe = std::move(regExe);
+      return cachedExe;
+    }
+  }
+  for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER })
+  {
+    if (fs::path appPath = ResolveBlenderExeW(QueryRegistryStringW(
+          root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\blender.exe"));
+        !appPath.empty())
+    {
+      cachedExe = std::move(appPath);
+      return cachedExe;
+    }
   }
 
-  // 4. Scan Program Files\Blender Foundation\Blender * (pick highest version, e.g. Blender 4.5)
+  std::vector<fs::path> candidates;
+
+  // 4. Steam installs (reads Valve\Steam registry + steamapps\libraryfolders.vdf across all drives)
+  ScanSteamLibrariesForBlender(candidates);
+
+  // 4b. Windows Uninstall registry entries (finds Blender MSI installs on ANY drive/custom folder)
+  ScanUninstallKeyForBlender(
+    HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", candidates);
+  ScanUninstallKeyForBlender(HKEY_LOCAL_MACHINE,
+    L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", candidates);
+  ScanUninstallKeyForBlender(
+    HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", candidates);
+
+  // 5. Scan Program Files, LocalAppData, Steam, and common folders across all fixed drives
   std::vector<fs::path> searchRoots;
   const std::wstring pf = GetEnvVarW(L"ProgramFiles");
   if (!pf.empty())
   {
     searchRoots.push_back(fs::path(pf) / L"Blender Foundation");
+  }
+  const std::wstring pf86 = GetEnvVarW(L"ProgramFiles(x86)");
+  if (!pf86.empty())
+  {
+    searchRoots.push_back(fs::path(pf86) / L"Blender Foundation");
+    if (fs::path steamExe = ResolveBlenderExeW(
+          (fs::path(pf86) / L"Steam" / L"steamapps" / L"common" / L"Blender" / L"blender.exe").wstring());
+        !steamExe.empty())
+    {
+      candidates.push_back(std::move(steamExe));
+    }
   }
   const std::wstring localApp = GetEnvVarW(L"LOCALAPPDATA");
   if (!localApp.empty())
@@ -459,7 +846,34 @@ fs::path F3DBlenderBridge::FindBlenderExecutable()
     searchRoots.push_back(fs::path(localApp) / L"Programs" / L"Blender Foundation");
   }
 
-  std::vector<fs::path> candidates;
+  const DWORD driveMask = GetLogicalDrives();
+  for (int i = 0; i < 26; ++i)
+  {
+    if ((driveMask & (1u << i)) == 0)
+    {
+      continue;
+    }
+    const std::wstring rootStr = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":\\";
+    if (GetDriveTypeW(rootStr.c_str()) != DRIVE_FIXED)
+    {
+      continue;
+    }
+    const fs::path driveRoot(rootStr);
+    searchRoots.push_back(driveRoot / L"Program Files" / L"Blender Foundation");
+    searchRoots.push_back(driveRoot / L"Blender Foundation");
+    if (fs::path directExe = ResolveBlenderExeW((driveRoot / L"Blender" / L"blender.exe").wstring());
+        !directExe.empty())
+    {
+      candidates.push_back(std::move(directExe));
+    }
+    if (fs::path steamLibExe = ResolveBlenderExeW(
+          (driveRoot / L"SteamLibrary" / L"steamapps" / L"common" / L"Blender" / L"blender.exe").wstring());
+        !steamLibExe.empty())
+    {
+      candidates.push_back(std::move(steamLibExe));
+    }
+  }
+
   for (const fs::path& root : searchRoots)
   {
     ec.clear();
@@ -490,9 +904,14 @@ fs::path F3DBlenderBridge::FindBlenderExecutable()
 #else
   if (const char* envOverride = std::getenv("F3D_BLENDER_PATH"); envOverride && *envOverride)
   {
-    if (fs::is_regular_file(fs::path(envOverride), ec))
+    fs::path p(envOverride);
+    if (fs::is_directory(p, ec))
     {
-      cachedExe = fs::path(envOverride);
+      p = p / "blender";
+    }
+    if (fs::is_regular_file(p, ec))
+    {
+      cachedExe = p;
       return cachedExe;
     }
   }
@@ -598,7 +1017,7 @@ fs::path F3DBlenderBridge::ConvertToCachedGlb(
   const fs::path blenderExe = FindBlenderExecutable();
   if (blenderExe.empty())
   {
-    errorOut = "Blender executable not found (install Blender or set F3D_BLENDER_PATH)";
+    errorOut = "Blender executable not found (press Ctrl+H -> set_blender_path <path>, or set F3D_BLENDER_PATH)";
     return {};
   }
 
