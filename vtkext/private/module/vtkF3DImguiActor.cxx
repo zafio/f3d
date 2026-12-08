@@ -1650,14 +1650,22 @@ void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
 {
   const std::string selectedFile = this->Pimpl->FileBrowser.Render(
     renWin, this->BackdropColor.data(), this->BackdropOpacity, this->FontScale);
-  if (!selectedFile.empty() && renWin)
+  if (!selectedFile.empty())
   {
-    vtkRenderWindowInteractor* rwi = renWin->GetInteractor();
-    if (rwi && rwi->GetInteractorStyle())
+    // Queue file loading via TriggerEvent (CommandBuffer) so interactor_impl::EventLoop
+    // executes add_files on the next tick, safely outside ImGui::NewFrame() and renWin->Render().
+    std::string escaped;
+    escaped.reserve(selectedFile.size() + 8);
+    for (const char c : selectedFile)
     {
-      vtkNew<vtkStringArray> files;
-      files->InsertNextValue(selectedFile);
-      rwi->GetInteractorStyle()->InvokeEvent(vtkF3DUserEvents::DropFilesEvent, files.Get());
+      if (c == '\\' || c == '"')
+      {
+        escaped.push_back('\\');
+      }
+      escaped.push_back(c);
     }
+    const std::string command = "add_files \"" + escaped + "\"";
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
   }
 }

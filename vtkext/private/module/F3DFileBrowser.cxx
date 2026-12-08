@@ -858,6 +858,7 @@ struct F3DFileBrowser::Internals
   bool IsOpen = true;
   bool GridView = true;
   bool ShowAllFiles = false;
+  bool PendingClearCache = false;
   float PanelWidth = 280.f;
   float ThumbSize = 96.f;
 
@@ -963,6 +964,11 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     this->Pimpl->IsOpen = !this->Pimpl->IsOpen;
   }
 
+  if (this->Pimpl->PendingClearCache)
+  {
+    this->Pimpl->PendingClearCache = false;
+    this->Pimpl->ClearDiskAndMemoryCache(renWin);
+  }
   this->Pimpl->ProcessReadyUploads(renWin);
 
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1271,7 +1277,7 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - clearW);
     if (ImGui::Button("Clear"))
     {
-      this->Pimpl->ClearDiskAndMemoryCache(renWin);
+      this->Pimpl->PendingClearCache = true;
     }
     if (ImGui::IsItemHovered())
     {
