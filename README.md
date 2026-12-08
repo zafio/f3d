@@ -1,5 +1,81 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/f3d-app/f3d/ci.yml?label=CI&logo=github)](https://github.com/f3d-app/f3d/actions/workflows/ci.yml) [![Packaging](https://img.shields.io/github/actions/workflow/status/f3d-app/f3d-superbuild/nightly.yml?label=Packaging&logo=github)](https://github.com/f3d-app/f3d-superbuild) [![codecov](https://codecov.io/gh/f3d-app/f3d/branch/master/graph/badge.svg?token=siwG82IXK7)](https://codecov.io/gh/f3d-app/f3d) [![Downloads](https://img.shields.io/github/downloads/f3d-app/f3d/total.svg)](https://github.com/f3d-app/f3d/releases) [![Sponsors](https://img.shields.io/static/v1?label=Sponsor&message=%E2%9D%A4&logo=GitHub&color=%23fe8e86)](https://f3d.app/thanks) [![Discord](https://discordapp.com/api/guilds/1046005690809978911/widget.png?style=shield)](https://discord.f3d.app) [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 
+# F3D — Custom Fork (GT 630 Optimizations, File Browser, Blender `.blend` Support & Command Palette)
+
+This fork extends [F3D](https://github.com/f3d-app/f3d) (based on commit `38899e37`) with legacy-GPU OpenGL optimizations, an integrated Dear ImGui directory browser with disk-cached thumbnails, automatic Blender `.blend` loading (including Steam installations), a central `Ctrl+H` Command Palette & persistent hotkey editor, and an automated Windows Portable GitHub Actions build.
+
+## Custom Fork Modifications
+
+### 1. Dockable Directory Browser & Cached Thumbnails
+- **Toggle panel**: Press `B` to show or hide the directory browser.
+- **Resize & Dock Switching**: Use the centered `<>` grip on the panel's inner edge:
+  - **LMB + drag** to resize the panel width.
+  - **Alt + LMB** to switch docking between the left and right edges (HUD overlays such as CheatSheet, Scene Hierarchy, MetaData, FPS, and Notifications automatically shift to stay clear).
+- **Navigation & Views**:
+  - Windows drive selector, live search filter, and **Grid / List** toggle.
+  - Go to parent directory using the top `../` item (in both Grid and List views), pressing `Delete`, or **right-clicking (RMB) empty space** inside the browser.
+  - **Folder Drag & Drop**: Drag any folder from Grid or List mode directly onto the main 3D viewport to load its contents.
+  - Automatically syncs to the active file's folder without hijacking navigation when switching between directories.
+- **Favorites**:
+  - Hover any folder in the main list and click the **heart** icon on the right margin to add/remove it as a favorite.
+  - Click the **Favorites** button to toggle a split favorites pane (hover any favorite and click `X` to remove it).
+  - Click the attached **dropdown arrow** next to Favorites for a quick-jump popup menu.
+- **Disk-Cached Thumbnails**:
+  - Generates 128×128 previews in a low-priority background worker (`--no-config`) and caches them on disk.
+  - Includes a **Clear** button and cache size indicator covering both thumbnail and Blender conversion caches.
+
+### 2. Native Blender `.blend` Support (Including Steam Installs)
+- Opens `.blend` files directly from the file browser, drag-and-drop, or CLI by exporting them via Blender to a cached `.glb` using a resilient multi-fallback export script (automatic Object-mode switch, modifier/material fallbacks, per-file locking, and console error logging).
+- Extracts uncompressed embedded `.blend` thumbnails (`TEST` block) in `<2 ms`, or pre-warms the shared `.glb` cache for compressed `.blend` files.
+- **Automatic Blender Detection (Windows)** checks in order:
+  1. Manual override saved in `%LOCALAPPDATA%\f3d\blender_path.txt` (via `Ctrl+H` → `set_blender_path <path>`)
+  2. `F3D_BLENDER_PATH` environment variable (accepts `blender.exe` or its folder)
+  3. System `PATH`
+  4. **Steam installs**: reads `HKCU\Software\Valve\Steam` / `HKLM\SOFTWARE\WOW6432Node\Valve\Steam` and parses `steamapps\libraryfolders.vdf` to locate `steamapps\common\Blender\blender.exe` across primary and secondary Steam library drives
+  5. **Windows Registry**: `UserChoice`, `.blend` ProgId, `blendfile`, `Applications\blender.exe`, `App Paths`, and `Uninstall` keys
+  6. Standard installation paths across local fixed drives (`Blender Foundation`, `SteamLibrary`, `Scoop`, `Chocolatey`)
+  - Automatically resolves `blender-launcher.exe` to sibling `blender.exe` so headless exports wait properly for completion.
+
+### 3. Central Command Palette & Persistent Hotkey Editor (`Ctrl+H`)
+- Press `Ctrl+H` to open the centered Command Palette with live multi-word filtering across all F3D commands and options.
+- **1-click Run**, interactive **Bind** key capture, `X` to unbind, and a custom command input bar.
+- Adds built-in commands:
+  - `bind <key> <command>` / `unbind <key>` — bind or remove hotkeys interactively.
+  - `reload_user_hotkeys` — automatically re-applies saved custom hotkeys on startup and across file switches.
+  - `set_blender_path <path>` — set and persist the path to `blender.exe` (or its directory) from inside F3D.
+
+### 4. Legacy GPU / NVIDIA GT 630 Render Pipeline Optimizations
+- **`vtkF3DOverlayRenderPass`**: Eliminates per-frame OpenGL FBO destruction/reallocation, caches the rendered 3D scene texture across UI-only frames, and skips `pow()` shader work outside UI regions.
+- **`vtkF3DRenderPass`**: Switches the main pass from `Float32` (16 B/px) to `Fixed8` (4 B/px) / `Float16` (8 B/px) with `Fixed24` depth, skips empty skybox/reflection/armature FBOs, and removes redundant `pow()` round-trips.
+- **Default Config (`resources/configs/config.d/05_all.json`)**: Ships with lightweight defaults (`blending: none`, `anti-aliasing: none`, `grid-reflection: 0`, `hdri-ambient: false`, `tone-mapping: false`, `dpi-aware: false`, `remove-empty-file-groups: false`).
+
+### 5. Automated Windows Portable Build (GitHub Actions)
+- Workflow: `.github/workflows/build-windows-gt630.yml` (**Build Windows Portable (GT630 + File Browser)**).
+- Runs on `windows-2022` (manual `workflow_dispatch` or push to `master`/`main`) using minimal cached VTK dependencies + Assimp, Draco, and Native plugins.
+- Builds target `f3d` before `install` to prevent intermittent parallel MSBuild `F3DIcon.h` race conditions.
+- Produces a self-contained portable artifact: `F3D-Windows-GT630-x64.zip`.
+
+### Quick Shortcuts & Local Data Paths
+
+| Shortcut / Action | Description |
+|---|---|
+| `B` | Toggle Directory Browser panel |
+| `Ctrl+H` | Open Command Palette & Hotkey Editor |
+| `<>` grip + **LMB drag** | Resize Directory Browser width |
+| `<>` grip + **Alt+LMB** | Switch Directory Browser between left and right dock |
+| `Delete` / `../` / **RMB** (empty space) | Navigate to parent directory |
+| **Drag folder** onto viewport | Load folder in the 3D scene |
+
+| Path (Windows) | Purpose |
+|---|---|
+| `%LOCALAPPDATA%\f3d\thumbcache` | Cached 128×128 browser thumbnails |
+| `%LOCALAPPDATA%\f3d\blendcache` | Cached `.glb` conversions from `.blend` files |
+| `%LOCALAPPDATA%\f3d\browser_state.ini` | Saved browser width, dock side, and favorites |
+| `%LOCALAPPDATA%\f3d\custom_hotkeys.txt` | Persistent custom hotkeys from `Ctrl+H` |
+| `%LOCALAPPDATA%\f3d\blender_path.txt` | Optional manual Blender executable override (`set_blender_path`) |
+
+---
+
 # F3D - fast and minimalist 3D viewer
 
 By the F3D-APP Foundation.
