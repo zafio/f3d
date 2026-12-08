@@ -170,55 +170,32 @@ void vtkF3DOverlayRenderPass::CompositeOverlay(const vtkRenderState* s)
   {
     std::string FSSource = vtkOpenGLRenderUtilities::GetFullScreenQuadFragmentShaderTemplate();
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Decl",
-      "uniform sampler2D texScene;
-"
-      "uniform sampler2D texOverlay;
-"
-      "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }
-"
-      "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }
-"
+      "uniform sampler2D texScene;\n"
+      "uniform sampler2D texOverlay;\n"
+      "vec3 toLinear(vec3 color) { return pow(color.rgb, vec3(2.2)); }\n"
+      "vec3 toSRGB(vec3 color) { return pow(color.rgb, vec3(1.0 / 2.2)); }\n"
       "//VTK::FSQ::Decl");
 
     vtkShaderProgram::Substitute(FSSource, "//VTK::FSQ::Impl",
-      "  vec4 ovlSample = texture(texOverlay, texCoord);
-"
-      "  vec4 sceneSample = texture(texScene, texCoord);
-"
-      "  if (ovlSample.a <= 0.0001)
-"
-      "  {
-"
-      "    gl_FragData[0] = sceneSample;
-"
-      "  }
-"
-      "  else
-"
-      "  {
-"
-      "    ovlSample.rgb = toLinear(ovlSample.rgb / ovlSample.a) * ovlSample.a;
-"
-      "    vec3 initialSceneColor = sceneSample.rgb;
-"
-      "    sceneSample.rgb = toLinear(sceneSample.rgb) * sceneSample.a;
-"
-      "    sceneSample.rgb = (1.0 - ovlSample.a) * sceneSample.rgb + ovlSample.rgb;
-"
-      "    sceneSample.a = (1.0 - ovlSample.a) * sceneSample.a + ovlSample.a;
-"
-      "    if (sceneSample.a > 0.0)
-"
-      "      sceneSample.rgb = sceneSample.rgb / sceneSample.a;
-"
-      "    sceneSample.rgb = toSRGB(sceneSample.rgb);
-"
-      "    sceneSample.rgb = (1.0 - sceneSample.a) * initialSceneColor + sceneSample.a * sceneSample.rgb;
-"
-      "    gl_FragData[0] = sceneSample;
-"
-      "  }
-"
+      "  vec4 ovlSample = texture(texOverlay, texCoord);\n"
+      "  vec4 sceneSample = texture(texScene, texCoord);\n"
+      "  if (ovlSample.a <= 0.0001)\n"
+      "  {\n"
+      "    gl_FragData[0] = sceneSample;\n"
+      "  }\n"
+      "  else\n"
+      "  {\n"
+      "    ovlSample.rgb = toLinear(ovlSample.rgb / ovlSample.a) * ovlSample.a;\n"
+      "    vec3 initialSceneColor = sceneSample.rgb;\n"
+      "    sceneSample.rgb = toLinear(sceneSample.rgb) * sceneSample.a;\n"
+      "    sceneSample.rgb = (1.0 - ovlSample.a) * sceneSample.rgb + ovlSample.rgb;\n"
+      "    sceneSample.a = (1.0 - ovlSample.a) * sceneSample.a + ovlSample.a;\n"
+      "    if (sceneSample.a > 0.0)\n"
+      "      sceneSample.rgb = sceneSample.rgb / sceneSample.a;\n"
+      "    sceneSample.rgb = toSRGB(sceneSample.rgb);\n"
+      "    sceneSample.rgb = (1.0 - sceneSample.a) * initialSceneColor + sceneSample.a * sceneSample.rgb;\n"
+      "    gl_FragData[0] = sceneSample;\n"
+      "  }\n"
       "//VTK::FSQ::Impl");
 
     this->QuadHelper =

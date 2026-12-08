@@ -73,6 +73,7 @@ foreach(file IN LISTS shader_files)
 endforeach()
 
 set(classes
+  F3DBlenderBridge
   F3DLog
   F3DColoringInfoHandler
   vtkF3DCachedLUTTexture

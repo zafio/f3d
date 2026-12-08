@@ -12,6 +12,7 @@
 #include "vtkF3DGenericImporter.h"
 #include "vtkF3DMemoryMesh.h"
 #include "vtkF3DMetaImporter.h"
+#include "F3DBlenderBridge.h"
 #include "vtkF3DRenderer.h"
 
 #include <algorithm>
@@ -351,10 +352,22 @@ scene& scene_impl::add(const std::vector<fs::path>& filePaths)
     {
       throw scene::load_failure_exception(filePath.string() + " does not exists");
     }
+
+    fs::path loadPath = filePath;
+    if (F3DBlenderBridge::IsBlendFile(filePath))
+    {
+      std::string blendError;
+      loadPath = F3DBlenderBridge::ConvertToCachedGlb(filePath, blendError);
+      if (loadPath.empty())
+      {
+        throw scene::load_failure_exception(filePath.string() + ": " + blendError);
+      }
+    }
+
     std::optional<std::string> forceReader = this->Internals->Options.scene.force_reader;
     file_availability availability = f3d::file_availability::UNSUPPORTED_EXTENSION;
     // Recover the importer for the provided file path
-    const f3d::reader* reader = f3d::factory::instance()->getReader(filePath.string(), forceReader,
+    const f3d::reader* reader = f3d::factory::instance()->getReader(loadPath.string(), forceReader,
       this->Internals->Options.scene.skip_content_check, availability);
     auto fail = [&](const std::string& message)
     {
@@ -397,11 +410,11 @@ scene& scene_impl::add(const std::vector<fs::path>& filePaths)
         // LCOV_EXCL_STOP
     }
 
-    vtkSmartPointer<vtkImporter> importer = reader->createSceneReader(filePath.string());
+    vtkSmartPointer<vtkImporter> importer = reader->createSceneReader(loadPath.string());
     if (!importer)
     {
       // XXX: F3D Plugin CMake logic ensure there is either a scene reader or a geometry reader
-      auto vtkReader = reader->createGeometryReader(filePath.string());
+      auto vtkReader = reader->createGeometryReader(loadPath.string());
       assert(vtkReader);
       const vtkSmartPointer<vtkF3DGenericImporter> genericImporter =
         vtkSmartPointer<vtkF3DGenericImporter>::New();
@@ -1051,6 +1064,11 @@ scene_info_t scene_impl::getSceneInfo() const
 //----------------------------------------------------------------------------
 f3d::file_availability scene_impl::supports(const fs::path& filePath)
 {
+  if (F3DBlenderBridge::IsBlendFile(filePath) && !F3DBlenderBridge::FindBlenderExecutable().empty())
+  {
+    return f3d::file_availability::SUPPORTED;
+  }
+
   f3d::file_availability availability = f3d::file_availability::UNSUPPORTED_EXTENSION;
   f3d::factory::instance()->getReader(filePath.string(),
     this->Internals->Options.scene.force_reader, this->Internals->Options.scene.skip_content_check,

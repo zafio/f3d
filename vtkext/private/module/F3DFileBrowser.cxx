@@ -1,5 +1,6 @@
 #include "F3DFileBrowser.h"
 
+#include "F3DBlenderBridge.h"
 #include "F3DStyle.h"
 
 #include <vtkImageData.h>
@@ -546,14 +547,37 @@ struct F3DFileBrowser::Internals
       {
         result.Success = true;
       }
+      // 1b. For uncompressed .blend files, read the embedded RGBA preview directly (<2 ms)
+      else if (F3DBlenderBridge::IsBlendFile(req.ModelPath) &&
+        F3DBlenderBridge::ExtractEmbeddedThumbnail(
+          req.ModelPath, result.Width, result.Height, result.Rgba))
+      {
+        result.Success = true;
+      }
       else if (!this->StopWorker.load() && req.Generation == this->DirectoryGeneration.load())
       {
-        // 2. Generate fast --no-config 128x128 thumbnail into temp file, then atomically rename
+        // 2. For compressed .blend files (or files without an embedded preview), convert via
+        // Blender CLI into the shared GLB cache first so opening the file afterwards is instant.
+        fs::path thumbSourcePath = req.ModelPath;
+        bool sourceReady = true;
+        if (F3DBlenderBridge::IsBlendFile(req.ModelPath))
+        {
+          std::string blendErr;
+          thumbSourcePath =
+            F3DBlenderBridge::ConvertToCachedGlb(req.ModelPath, blendErr, &this->StopWorker);
+          sourceReady = !thumbSourcePath.empty();
+          if (sourceReady)
+          {
+            this->RefreshCacheStats();
+          }
+        }
+
+        // 3. Generate fast --no-config 128x128 thumbnail into temp file, then atomically rename
         const fs::path tmpPng = this->CacheDir / (req.CacheKey + ".tmp.png");
         std::error_code ec;
         fs::remove(tmpPng, ec);
 
-        if (RunHeadlessThumbnailProcess(req.ModelPath, tmpPng, this->StopWorker))
+        if (sourceReady && RunHeadlessThumbnailProcess(thumbSourcePath, tmpPng, this->StopWorker))
         {
           fs::rename(tmpPng, finalPng, ec);
           if (ec)
@@ -603,8 +627,11 @@ struct F3DFileBrowser::Internals
         }
       }
     }
-    this->CachedFileCount.store(count);
-    this->CachedBytes.store(bytes);
+    std::size_t blendCount = 0;
+    std::uintmax_t blendBytes = 0;
+    F3DBlenderBridge::GetBlendCacheStats(blendCount, blendBytes);
+    this->CachedFileCount.store(count + blendCount);
+    this->CachedBytes.store(bytes + blendBytes);
   }
 
   void ClearDiskAndMemoryCache(vtkOpenGLRenderWindow* renWin)
@@ -632,6 +659,7 @@ struct F3DFileBrowser::Internals
         fs::remove(entry.path(), itemEc);
       }
     }
+    F3DBlenderBridge::ClearBlendCache();
     this->CachedFileCount.store(0);
     this->CachedBytes.store(0);
   }
