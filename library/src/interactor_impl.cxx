@@ -51,10 +51,22 @@
 #include <unordered_set>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef GetCurrentTime
+#undef GetCurrentTime
+#endif
+#ifdef DELETE
+#undef DELETE
+#endif
 #include <mutex>
 #include <unordered_map>
 #endif
