@@ -2,8 +2,18 @@ name: Build Windows Portable (GT630 + File Browser)
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag (e.g. v1.0, or leave as latest)"
+        required: false
+        default: "latest"
+        type: string
   push:
     branches: [ master, main ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
 
 jobs:
   build-windows-portable:
@@ -83,3 +93,37 @@ jobs:
           name: F3D-Windows-GT630-x64
           path: ${{ github.workspace }}/F3D-Windows-GT630-x64.zip
           retention-days: 30
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $tag = "latest"
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+            $tag = $env:INPUT_RELEASE_TAG.Trim()
+          }
+
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $title = if ($tag -eq "latest") { "F3D Portable Windows (Latest Build)" } else { "F3D Portable Windows ($tag)" }
+          $notes = "Portable Windows x64 build (GT 630 optimizations + Directory Browser + Blender & HDRI enhancements).`n`nCommit: $shortSha"
+          $zip = "F3D-Windows-GT630-x64.zip"
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            gh release upload $tag $zip --clobber --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title $title --notes $notes --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $zip --target $env:GITHUB_SHA --title $title --notes $notes --latest --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
