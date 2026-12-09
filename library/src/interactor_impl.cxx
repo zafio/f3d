@@ -2361,34 +2361,30 @@ interactor_impl::BuildCommandPaletteEntries() const
     seenCommands.insert(action);
   }
 
-  // 3. Unbound toggleable boolean options and cyclable enum options for 1-click run/bind
+  // 3. Unbound toggleable boolean options (including optional bools like model.unlit) and cyclable enum options
   for (const std::string& opt : this->Internals->Options.getAllNames())
   {
-    if (this->Internals->Options.hasValue(opt))
+    try
     {
-      try
+      if (this->Internals->Options.getType(opt) == f3d::options::option_type::BOOL)
       {
-        const auto val = this->Internals->Options.get(opt);
-        if (std::holds_alternative<bool>(val))
+        const std::string cmd = "toggle " + opt;
+        if (seenCommands.find(cmd) == seenCommands.end())
         {
-          const std::string cmd = "toggle " + opt;
-          if (seenCommands.find(cmd) == seenCommands.end())
-          {
-            vtkF3DUIActor::CommandPaletteEntry entry;
-            entry.Command = cmd;
-            entry.Usage = cmd;
-            entry.Description = "Toggle " + opt;
-            entry.Group = "Option";
-            entry.HasArgsPlaceholder = false;
-            entries.push_back(std::move(entry));
-            seenCommands.insert(cmd);
-          }
-          continue;
+          vtkF3DUIActor::CommandPaletteEntry entry;
+          entry.Command = cmd;
+          entry.Usage = cmd;
+          entry.Description = "Toggle " + opt;
+          entry.Group = "Option";
+          entry.HasArgsPlaceholder = false;
+          entries.push_back(std::move(entry));
+          seenCommands.insert(cmd);
         }
+        continue;
       }
-      catch (const std::exception&)
-      {
-      }
+    }
+    catch (const std::exception&)
+    {
     }
 
     if (this->Internals->Options.hasDomain(opt) &&
