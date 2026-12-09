@@ -2425,6 +2425,51 @@ void vtkF3DRenderer::ShowHDRISkybox(bool show)
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DRenderer::RotateEnvironment(double angleDeg)
+{
+  double up[3];
+  double right[3];
+  this->GetEnvironmentUp(up);
+  this->GetEnvironmentRight(right);
+  if (vtkMath::Normalize(up) <= 0.0 || vtkMath::Normalize(right) <= 0.0)
+  {
+    return;
+  }
+
+  // Positive angleDeg rotates the skybox & IBL horizontally to the right (clockwise around up)
+  const double rad = -vtkMath::RadiansFromDegrees(angleDeg);
+  const double c = std::cos(rad);
+  const double s = std::sin(rad);
+
+  double upCrossRight[3];
+  vtkMath::Cross(up, right, upCrossRight);
+
+  double newRight[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    newRight[i] = right[i] * c + upCrossRight[i] * s;
+  }
+  const double dot = vtkMath::Dot(newRight, up);
+  for (int i = 0; i < 3; ++i)
+  {
+    newRight[i] -= dot * up[i];
+  }
+  if (vtkMath::Normalize(newRight) <= 0.0)
+  {
+    return;
+  }
+
+  double front[3];
+  vtkMath::Cross(newRight, up, front);
+  vtkMath::Normalize(front);
+
+  std::ranges::copy(newRight, this->RightDirection);
+  this->SetEnvironmentRight(newRight);
+  this->SkyboxActor->SetFloorPlane(up[0], up[1], up[2], 0.0);
+  this->SkyboxActor->SetFloorRight(front[0], front[1], front[2]);
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DRenderer::ShowArmature(bool show)
 {
   if (this->ArmatureVisible != show)

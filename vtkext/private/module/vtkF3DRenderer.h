@@ -147,6 +147,7 @@ public:
   void ShowDropZone(bool show);
   void ShowDropZoneLogo(bool show);
   void ShowHDRISkybox(bool show);
+  void RotateEnvironment(double angleDeg);
   void ShowArmature(bool show);
   void ShowSceneHierarchy(bool show);
   void ShowNotification(bool show);

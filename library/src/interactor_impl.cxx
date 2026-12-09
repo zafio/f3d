@@ -2199,6 +2199,25 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{
       "clear_hdri_group", "clear all pinned HDRIs and revert to default HDRI" });
 
+  this->addCommand(
+    "rotate_skybox",
+    [&](const std::vector<std::string>& args)
+    {
+      double angleDeg = 10.0;
+      if (!args.empty())
+      {
+        check_args(args, 1, "rotate_skybox");
+        angleDeg = options::parse<double>(args[0]);
+      }
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->RotateEnvironment(angleDeg);
+        this->Internals->Window.render();
+      }
+    },
+    command_documentation_t{
+      "rotate_skybox [degrees]", "rotate skybox and HDRI environment horizontally" });
+
   return *this;
 }
 
@@ -2454,6 +2473,8 @@ interactor& interactor_impl::initBindings()
   this->addBinding({.Bind = {mod_t::SHIFT, "Left"}, .Commands = {"load_previous_hdri"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Load previous pinned HDRI")});
   this->addBinding({.Bind = {mod_t::SHIFT, "Right"}, .Commands = {"load_next_hdri"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Load next pinned HDRI")});
   this->addBinding({.Bind = {mod_t::NONE, "J"}, .Commands = {"cycle render.background.skybox"},.Group = "Scene", .DocCallback = std::bind(docStr, "Skybox mode", std::cref(opts.render.background.skybox)), .Type = f3d::interactor::BindingType::CYCLIC});
+  this->addBinding({.Bind = {mod_t::ALT, "Left"}, .Commands = {"rotate_skybox -10"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Rotate skybox left"), .Repeat = true});
+  this->addBinding({.Bind = {mod_t::ALT, "Right"}, .Commands = {"rotate_skybox 10"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Rotate skybox right"), .Repeat = true});
   this->addBinding({.Bind = {mod_t::NONE, "L"}, .Commands = {"increase render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Increase lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
   this->addBinding({.Bind = {mod_t::SHIFT, "L"}, .Commands = {"decrease render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Decrease lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
   this->addBinding({.Bind = {mod_t::CTRL, "P"}, .Commands = {"increase model.color.opacity"}, .Group = "Scene", .DocCallback = std::bind(docDblOpt, "Increase opacity", std::cref(opts.model.color.opacity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
