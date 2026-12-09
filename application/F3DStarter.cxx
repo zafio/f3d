@@ -3384,9 +3384,14 @@ void F3DStarter::AddCommands()
       {
         // Set the first file has an HDRI
         f3d::options& options = this->Internals->Engine->getOptions();
+        const bool hadActiveHdri =
+          options.render.hdri.file.has_value() && !options.render.hdri.file->empty();
         options.render.hdri.file = f3d::utils::collapsePath(files[0]);
         options.render.hdri.ambient = true;
-        options.render.background.skybox = "enabled";
+        if (!hadActiveHdri && options.render.background.skybox == "disabled")
+        {
+          options.render.background.skybox = "enabled";
+        }
 
         // Rendering now is needed for correct lighting
         this->Render();
@@ -3409,9 +3414,14 @@ void F3DStarter::AddCommands()
 
           // Load the file as an HDRI instead of adding it.
           f3d::options& options = this->Internals->Engine->getOptions();
+          const bool hadActiveHdri =
+            options.render.hdri.file.has_value() && !options.render.hdri.file->empty();
           options.render.hdri.file = f3d::utils::collapsePath(file);
           options.render.hdri.ambient = true;
-          options.render.background.skybox = "enabled";
+          if (!hadActiveHdri && options.render.background.skybox == "disabled")
+          {
+            options.render.background.skybox = "enabled";
+          }
 
           // Rendering now is needed for correct lighting
           this->Render();

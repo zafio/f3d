@@ -1104,9 +1104,14 @@ public:
   void ApplyHDRIFilePath(const std::string& pathUtf8)
   {
     this->CaptureDefaultHDRIIfNeeded();
+    const bool hadActiveHdri =
+      this->Options.render.hdri.file.has_value() && !this->Options.render.hdri.file->empty();
     this->Options.render.hdri.file = utils::collapsePath(HdriPathFromUtf8(pathUtf8));
     this->Options.render.hdri.ambient = true;
-    this->Options.render.background.skybox = "enabled";
+    if (!hadActiveHdri && this->Options.render.background.skybox == "disabled")
+    {
+      this->Options.render.background.skybox = "enabled";
+    }
     this->Window.UpdateDynamicOptions();
     this->Window.render();
   }
