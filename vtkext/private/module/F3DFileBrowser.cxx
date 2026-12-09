@@ -1279,9 +1279,9 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
     return fileToLoad;
   }
 
-  // DEL key goes up one directory when browser is open and no text input / modal is active
+  // DEL or Backspace goes up one directory when browser is open and no text input / modal is active
   if (!suppressHotkeys && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
-    ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+    (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)))
   {
     this->Pimpl->NavigateUp();
   }

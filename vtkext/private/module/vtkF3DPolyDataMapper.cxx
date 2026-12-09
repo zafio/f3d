@@ -200,6 +200,20 @@ void vtkF3DPolyDataMapper::ReplaceShaderLight(
 #endif
 
   this->Superclass::ReplaceShaderLight(shaders, ren, actor);
+
+  // VTK's ReplaceShaderEdges writes edgeColor into ambientColor and zeroes diffuseColor,
+  // but VTK_PBR lit shading ignores ambientColor, so edges stay black regardless of SetEdgeColor().
+  // Blend edgeColor directly into the final sRGB fragment output along edges.
+  if (this->DrawingEdges(ren, actor) && actor->GetProperty()->GetInterpolation() == VTK_PBR &&
+    this->PrimitiveInfo[this->LastBoundBO].LastLightComplexity != primitiveInfo::NoLighting)
+  {
+    auto fragmentShader = shaders[vtkShader::Fragment];
+    auto FSSource = fragmentShader->GetSource();
+    vtkShaderProgram::Substitute(FSSource, "//VTK::Light::Impl",
+      "  gl_FragData[0].rgb = mix(gl_FragData[0].rgb, edgeColor, emix * edgeOpacity);\n"
+      "  //VTK::Light::Impl");
+    fragmentShader->SetSource(FSSource);
+  }
 }
 
 #if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 7, 20260730)
