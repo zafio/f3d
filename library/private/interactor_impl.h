@@ -135,6 +135,11 @@ public:
    */
   std::vector<vtkF3DUIActor::CommandPaletteEntry> BuildCommandPaletteEntries() const;
 
+  /**
+   * Capture initial default HDRI options (once) and sync pinned HDRI state to the UI.
+   */
+  void SyncHDRIState();
+
 private:
   class internals;
   std::unique_ptr<internals> Internals;

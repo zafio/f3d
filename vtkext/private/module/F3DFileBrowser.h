@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 class vtkOpenGLRenderWindow;
 
@@ -33,12 +34,21 @@ public:
   void SetActiveFilePath(const std::string& filePath);
 
   /**
+   * Sync the list of pinned HDRI file paths and the currently active HDRI path.
+   */
+  void SetPinnedHDRIs(
+    const std::vector<std::string>& pinnedPaths, const std::string& activeHdriPath);
+
+  /**
    * Render the file browser panel and process thumbnail uploads.
    * Returns a non-empty file or folder path if the user clicked a file or dropped a folder.
+   * If outPinTogglePath is non-null and the user clicked an HDRI pin icon, it receives that path.
+   * If outIsHdri is non-null, it is set to true when the returned path is an HDRI (.hdr/.exr).
    * Pass suppressHotkeys=true when another modal overlay (such as Ctrl+H palette) is open.
    */
   std::string Render(vtkOpenGLRenderWindow* renWin, const double backdropColor[3],
-    double backdropOpacity, double fontScale, bool suppressHotkeys = false);
+    double backdropOpacity, double fontScale, bool suppressHotkeys = false,
+    std::string* outPinTogglePath = nullptr, bool* outIsHdri = nullptr);
 
   /**
    * Width in pixels currently occupied on the left edge (0 when collapsed or docked right).

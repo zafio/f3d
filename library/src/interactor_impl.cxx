@@ -43,6 +43,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -105,6 +106,94 @@ fs::path GetCustomHotkeysFilePath()
     base = fs::temp_directory_path(ec) / "f3d_config";
   }
   return base / "custom_hotkeys.txt";
+}
+
+fs::path GetPinnedHDRIsFilePath()
+{
+  return GetCustomHotkeysFilePath().parent_path() / "pinned_hdris.txt";
+}
+
+std::string NormalizeHdriKey(const std::string& pathStr)
+{
+  std::string out = pathStr;
+  for (char& c : out)
+  {
+    if (c == '\\')
+    {
+      c = '/';
+    }
+#ifdef _WIN32
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+  }
+  while (out.size() > 1 && out.back() == '/')
+  {
+    out.pop_back();
+  }
+  return out;
+}
+
+fs::path HdriPathFromUtf8(const std::string& utf8)
+{
+  return fs::path(std::u8string_view(
+    reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
+std::string HdriPathToUtf8(const fs::path& p)
+{
+  const auto u8 = p.u8string();
+  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::vector<std::string> LoadPinnedHDRIsFile()
+{
+  std::vector<std::string> out;
+  std::unordered_set<std::string> seen;
+  std::ifstream in(GetPinnedHDRIsFilePath());
+  if (!in.is_open())
+  {
+    return out;
+  }
+  std::string line;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+    {
+      line.pop_back();
+    }
+    if (line.empty() || line[0] == '#')
+    {
+      continue;
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(HdriPathFromUtf8(line), ec))
+    {
+      continue;
+    }
+    const std::string key = NormalizeHdriKey(line);
+    if (seen.insert(key).second)
+    {
+      out.push_back(line);
+    }
+  }
+  return out;
+}
+
+void SavePinnedHDRIsFile(const std::vector<std::string>& paths)
+{
+  const fs::path p = GetPinnedHDRIsFilePath();
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  std::ofstream out(p, std::ios::trunc);
+  if (!out.is_open())
+  {
+    return;
+  }
+  out << "# F3D pinned HDRIs (managed by File Browser pin button)\n";
+  for (const std::string& item : paths)
+  {
+    out << item << "\n";
+  }
 }
 
 // Maps formatted bind string -> command string (empty command string means explicitly unbound)
@@ -965,6 +1054,73 @@ public:
 
   std::function<bool(const std::string&, const std::string&, const std::string&, double)>
     NotificationCallback = nullptr;
+
+  // Pinned HDRI group state (persisted in pinned_hdris.txt)
+  std::vector<std::string> PinnedHDRIs;
+  int CurrentPinnedHDRIIndex = -1;
+  bool DefaultHDRICaptured = false;
+  std::optional<fs::path> DefaultHDRIFile;
+  bool DefaultHDRIAmbient = false;
+  std::string DefaultSkybox = "none";
+
+  void CaptureDefaultHDRIIfNeeded()
+  {
+    if (!this->DefaultHDRICaptured)
+    {
+      this->DefaultHDRICaptured = true;
+      this->DefaultHDRIFile = this->Options.render.hdri.file;
+      this->DefaultHDRIAmbient = this->Options.render.hdri.ambient;
+      this->DefaultSkybox = this->Options.render.background.skybox;
+    }
+  }
+
+  void PushHDRIStateToRenderer()
+  {
+    std::string activePath;
+    if (this->Options.render.hdri.file.has_value())
+    {
+      activePath = HdriPathToUtf8(this->Options.render.hdri.file.value());
+    }
+    int matchedIdx = -1;
+    if (!activePath.empty())
+    {
+      const std::string activeKey = NormalizeHdriKey(activePath);
+      for (size_t i = 0; i < this->PinnedHDRIs.size(); ++i)
+      {
+        if (NormalizeHdriKey(this->PinnedHDRIs[i]) == activeKey)
+        {
+          matchedIdx = static_cast<int>(i);
+          break;
+        }
+      }
+    }
+    this->CurrentPinnedHDRIIndex = matchedIdx;
+    if (vtkF3DRenderer* ren = this->Window.GetRenderer())
+    {
+      ren->SetPinnedHDRIs(this->PinnedHDRIs, this->CurrentPinnedHDRIIndex, activePath);
+    }
+  }
+
+  void ApplyHDRIFilePath(const std::string& pathUtf8)
+  {
+    this->CaptureDefaultHDRIIfNeeded();
+    this->Options.render.hdri.file = utils::collapsePath(HdriPathFromUtf8(pathUtf8));
+    this->Options.render.hdri.ambient = true;
+    this->Options.render.background.skybox = "enabled";
+    this->Window.UpdateDynamicOptions();
+    this->Window.render();
+  }
+
+  void RevertToDefaultHDRI()
+  {
+    this->CaptureDefaultHDRIIfNeeded();
+    this->Options.render.hdri.file = this->DefaultHDRIFile;
+    this->Options.render.hdri.ambient = this->DefaultHDRIAmbient;
+    this->Options.render.background.skybox = this->DefaultSkybox;
+    this->CurrentPinnedHDRIIndex = -1;
+    this->Window.UpdateDynamicOptions();
+    this->Window.render();
+  }
 };
 
 //----------------------------------------------------------------------------
@@ -976,6 +1132,7 @@ interactor_impl::interactor_impl(
   this->Internals->Scene.SetInteractor(this);
   this->Internals->Window.SetInteractor(this);
 
+  this->Internals->PinnedHDRIs = LoadPinnedHDRIsFile();
   this->initCommands();
   this->initBindings();
 #if F3D_MODULE_UI
@@ -1939,6 +2096,104 @@ interactor& interactor_impl::initCommands()
       "toggle_color_sliders", "toggle bottom sliders popup for background value and edge color" });
 #endif
 
+  this->addCommand(
+    "toggle_pin_hdri",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "toggle_pin_hdri");
+      const std::string targetPath =
+        HdriPathToUtf8(utils::collapsePath(HdriPathFromUtf8(args[0])));
+      const std::string targetKey = NormalizeHdriKey(targetPath);
+
+      int foundIdx = -1;
+      for (size_t i = 0; i < this->Internals->PinnedHDRIs.size(); ++i)
+      {
+        if (NormalizeHdriKey(this->Internals->PinnedHDRIs[i]) == targetKey)
+        {
+          foundIdx = static_cast<int>(i);
+          break;
+        }
+      }
+
+      if (foundIdx < 0)
+      {
+        // Pin & immediately load identically to Shift+Drop
+        this->Internals->PinnedHDRIs.push_back(targetPath);
+        SavePinnedHDRIsFile(this->Internals->PinnedHDRIs);
+        this->Internals->ApplyHDRIFilePath(targetPath);
+      }
+      else
+      {
+        // Unpin; if none remain pinned, revert to default HDRI
+        const bool wasActive = (foundIdx == this->Internals->CurrentPinnedHDRIIndex);
+        this->Internals->PinnedHDRIs.erase(this->Internals->PinnedHDRIs.begin() + foundIdx);
+        SavePinnedHDRIsFile(this->Internals->PinnedHDRIs);
+
+        if (this->Internals->PinnedHDRIs.empty())
+        {
+          this->Internals->RevertToDefaultHDRI();
+        }
+        else if (wasActive)
+        {
+          const int nextIdx = foundIdx % static_cast<int>(this->Internals->PinnedHDRIs.size());
+          this->Internals->ApplyHDRIFilePath(this->Internals->PinnedHDRIs[nextIdx]);
+        }
+        else
+        {
+          this->Internals->PushHDRIStateToRenderer();
+          this->Internals->Window.render();
+        }
+      }
+    },
+    command_documentation_t{
+      "toggle_pin_hdri path", "pin or unpin an HDRI file and load/revert HDRI" });
+
+  this->addCommand(
+    "load_previous_hdri",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "load_previous_hdri");
+      if (this->Internals->PinnedHDRIs.empty())
+      {
+        this->Internals->RevertToDefaultHDRI();
+        return;
+      }
+      const int n = static_cast<int>(this->Internals->PinnedHDRIs.size());
+      const int cur = this->Internals->CurrentPinnedHDRIIndex;
+      const int nextIdx = (cur < 0) ? (n - 1) : ((cur - 1 + n) % n);
+      this->Internals->ApplyHDRIFilePath(this->Internals->PinnedHDRIs[nextIdx]);
+    },
+    command_documentation_t{ "load_previous_hdri", "load the previous pinned HDRI" });
+
+  this->addCommand(
+    "load_next_hdri",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "load_next_hdri");
+      if (this->Internals->PinnedHDRIs.empty())
+      {
+        this->Internals->RevertToDefaultHDRI();
+        return;
+      }
+      const int n = static_cast<int>(this->Internals->PinnedHDRIs.size());
+      const int cur = this->Internals->CurrentPinnedHDRIIndex;
+      const int nextIdx = (cur < 0) ? 0 : ((cur + 1) % n);
+      this->Internals->ApplyHDRIFilePath(this->Internals->PinnedHDRIs[nextIdx]);
+    },
+    command_documentation_t{ "load_next_hdri", "load the next pinned HDRI" });
+
+  this->addCommand(
+    "clear_hdri_group",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "clear_hdri_group");
+      this->Internals->PinnedHDRIs.clear();
+      SavePinnedHDRIsFile(this->Internals->PinnedHDRIs);
+      this->Internals->RevertToDefaultHDRI();
+    },
+    command_documentation_t{
+      "clear_hdri_group", "clear all pinned HDRIs and revert to default HDRI" });
+
   return *this;
 }
 
@@ -2191,6 +2446,8 @@ interactor& interactor_impl::initBindings()
   this->addBinding({.Bind = {mod_t::NONE, "O"}, .Commands = {"cycle model.point_sprites.type"},.Group = "Scene", .DocCallback = std::bind(docStr, "Point sprites", std::cref(opts.model.point_sprites.type)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding({.Bind = {mod_t::NONE, "K"}, .Commands = {"cycle interactor.style"},.Group = "Scene", .DocCallback = std::bind(docStr, "Interaction style", std::cref(opts.interactor.style)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding({.Bind = {mod_t::NONE, "F"}, .Commands = {"toggle render.hdri.ambient"},.Group = "Scene", .DocCallback = std::bind(docTgl, "HDRI ambient lighting", std::cref(opts.render.hdri.ambient)), .Type = f3d::interactor::BindingType::TOGGLE});
+  this->addBinding({.Bind = {mod_t::SHIFT, "Left"}, .Commands = {"load_previous_hdri"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Load previous pinned HDRI")});
+  this->addBinding({.Bind = {mod_t::SHIFT, "Right"}, .Commands = {"load_next_hdri"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Load next pinned HDRI")});
   this->addBinding({.Bind = {mod_t::NONE, "J"}, .Commands = {"cycle render.background.skybox"},.Group = "Scene", .DocCallback = std::bind(docStr, "Skybox mode", std::cref(opts.render.background.skybox)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding({.Bind = {mod_t::NONE, "L"}, .Commands = {"increase render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Increase lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
   this->addBinding({.Bind = {mod_t::SHIFT, "L"}, .Commands = {"decrease render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Decrease lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
@@ -2406,6 +2663,13 @@ interactor_impl::BuildCommandPaletteEntries() const
   }
 
   return entries;
+}
+
+//----------------------------------------------------------------------------
+void interactor_impl::SyncHDRIState()
+{
+  this->Internals->CaptureDefaultHDRIIfNeeded();
+  this->Internals->PushHDRIStateToRenderer();
 }
 
 //----------------------------------------------------------------------------

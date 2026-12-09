@@ -211,6 +211,14 @@ public:
   }
 
   /**
+   * Sync pinned HDRI group state to the browser and top HDRI bar
+   */
+  virtual void SetPinnedHDRIs(
+    const std::vector<std::string>&, int, const std::string&)
+  {
+  }
+
+  /**
    * Set the fps counter visibility
    * False by default
    */
@@ -455,6 +463,7 @@ protected:
 
   bool HDRIFileNameVisible = false;
   std::string HDRIFileName = "";
+  std::string HDRIGroupSuffix = "";
 
   bool MetaDataVisible = false;
   std::string MetaData = "";

@@ -4,9 +4,12 @@
 #include "F3DStyle.h"
 
 #include <vtkImageData.h>
+#include <vtkImageReader2.h>
+#include <vtkImageReader2Factory.h>
 #include <vtkNew.h>
 #include <vtkOpenGLRenderWindow.h>
 #include <vtkPNGReader.h>
+#include <vtkPNGWriter.h>
 #include <vtkSmartPointer.h>
 #include <vtkTextureObject.h>
 
@@ -178,6 +181,12 @@ bool ContainsCaseInsensitive(const std::string& haystack, const std::string& nee
   return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
 }
 
+bool IsHDRIExtension(const fs::path& p)
+{
+  const std::string ext = ToLowerAscii(PathToUtf8(p.extension()));
+  return ext == ".hdr" || ext == ".exr";
+}
+
 bool IsSupported3DExtension(const fs::path& p)
 {
   static const std::unordered_set<std::string> exts = {
@@ -296,6 +305,94 @@ bool DecodePngToRgba(
       outRgba[i * 4 + 2] = src[i * 3 + 2];
       outRgba[i * 4 + 3] = 255;
     }
+  }
+  return true;
+}
+
+bool DecodeHdriThumbnailToRgba(const fs::path& hdriPath, const fs::path& finalPngPath,
+  int& outWidth, int& outHeight, std::vector<unsigned char>& outRgba)
+{
+  std::error_code ec;
+  if (!fs::is_regular_file(hdriPath, ec))
+  {
+    return false;
+  }
+
+  vtkSmartPointer<vtkImageReader2> reader = vtkSmartPointer<vtkImageReader2>::Take(
+    vtkImageReader2Factory::CreateImageReader2(PathToUtf8(hdriPath).c_str()));
+  if (!reader)
+  {
+    return false;
+  }
+
+  reader->SetFileName(PathToUtf8(hdriPath).c_str());
+  reader->Update();
+  vtkImageData* img = reader->GetOutput();
+  if (!img)
+  {
+    return false;
+  }
+
+  int dims[3] = { 0, 0, 0 };
+  img->GetDimensions(dims);
+  const int comps = img->GetNumberOfScalarComponents();
+  if (dims[0] <= 0 || dims[1] <= 0 || comps < 3)
+  {
+    return false;
+  }
+
+  const int srcW = dims[0];
+  const int srcH = dims[1];
+  outWidth = THUMB_RESOLUTION;
+  outHeight = THUMB_RESOLUTION;
+  outRgba.resize(static_cast<size_t>(outWidth) * static_cast<size_t>(outHeight) * 4);
+
+  vtkNew<vtkImageData> thumbImg;
+  thumbImg->SetDimensions(outWidth, outHeight, 1);
+  thumbImg->AllocateScalars(VTK_UNSIGNED_CHAR, 4);
+  auto* dstPng = static_cast<unsigned char*>(thumbImg->GetScalarPointer());
+
+  for (int dy = 0; dy < outHeight; ++dy)
+  {
+    const int sy = std::clamp(
+      static_cast<int>((static_cast<double>(dy) + 0.5) * srcH / outHeight), 0, srcH - 1);
+    for (int dx = 0; dx < outWidth; ++dx)
+    {
+      const int sx = std::clamp(
+        static_cast<int>((static_cast<double>(dx) + 0.5) * srcW / outWidth), 0, srcW - 1);
+      const size_t idx = (static_cast<size_t>(dy) * outWidth + dx) * 4;
+      for (int c = 0; c < 3; ++c)
+      {
+        double v = img->GetScalarComponentAsDouble(sx, sy, 0, c);
+        if (!std::isfinite(v) || v < 0.0)
+        {
+          v = 0.0;
+        }
+        // Reinhard tone-map + sRGB gamma for readable HDR/EXR thumbnails
+        v = v / (1.0 + v);
+        v = std::pow(std::clamp(v, 0.0, 1.0), 1.0 / 2.2);
+        const unsigned char u8 = static_cast<unsigned char>(std::clamp(v * 255.0 + 0.5, 0.0, 255.0));
+        outRgba[idx + c] = u8;
+        dstPng[idx + c] = u8;
+      }
+      outRgba[idx + 3] = 255;
+      dstPng[idx + 3] = 255;
+    }
+  }
+
+  // Persist to disk cache atomically
+  const fs::path tmpPng = finalPngPath.parent_path() / (finalPngPath.stem().string() + ".tmp.png");
+  vtkNew<vtkPNGWriter> writer;
+  writer->SetFileName(PathToUtf8(tmpPng).c_str());
+  writer->SetInputData(thumbImg);
+  writer->Write();
+
+  fs::rename(tmpPng, finalPngPath, ec);
+  if (ec)
+  {
+    fs::remove(finalPngPath, ec);
+    ec.clear();
+    fs::rename(tmpPng, finalPngPath, ec);
   }
   return true;
 }
@@ -523,6 +620,37 @@ void DrawHeartIcon(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool 
   }
 }
 
+void DrawPinIcon(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool filled)
+{
+  // Crisp 45-degree pushpin pointing down-left (head at top-right)
+  const float s = size * 0.5f;
+  const ImVec2 headA(center.x - s * 0.08f, center.y - s * 0.85f);
+  const ImVec2 headB(center.x + s * 0.85f, center.y + s * 0.08f);
+  const ImVec2 colA(center.x - s * 0.52f, center.y - s * 0.24f);
+  const ImVec2 colB(center.x + s * 0.24f, center.y + s * 0.52f);
+  const ImVec2 neckA(center.x + s * 0.06f, center.y - s * 0.54f);
+  const ImVec2 neckB(center.x + s * 0.54f, center.y - s * 0.06f);
+  const ImVec2 neckC(center.x + s * 0.14f, center.y + s * 0.34f);
+  const ImVec2 neckD(center.x - s * 0.34f, center.y - s * 0.14f);
+  const ImVec2 needleStart(center.x - s * 0.14f, center.y + s * 0.14f);
+  const ImVec2 needleTip(center.x - s * 0.88f, center.y + s * 0.88f);
+
+  if (filled)
+  {
+    dl->AddLine(headA, headB, color, std::max(2.0f, s * 0.38f));
+    dl->AddQuadFilled(neckA, neckB, neckC, neckD, color);
+    dl->AddLine(colA, colB, color, std::max(2.0f, s * 0.34f));
+    dl->AddLine(needleStart, needleTip, color, std::max(1.5f, s * 0.22f));
+  }
+  else
+  {
+    dl->AddLine(headA, headB, color, 1.8f);
+    dl->AddQuad(neckA, neckB, neckC, neckD, color, 1.4f);
+    dl->AddLine(colA, colB, color, 1.8f);
+    dl->AddLine(needleStart, needleTip, color, 1.5f);
+  }
+}
+
 void DrawUpFolderIcon(ImDrawList* dl, ImVec2 imgMin, float thumbPx)
 {
   const float fw = thumbPx * 0.56f;
@@ -556,6 +684,7 @@ struct F3DFileBrowser::Internals
     std::string FullPathUtf8;
     std::string CacheKey;
     bool IsDirectory = false;
+    bool IsHdri = false;
     std::uintmax_t FileSize = 0;
     std::int64_t MTimeTicks = 0;
   };
@@ -652,7 +781,21 @@ struct F3DFileBrowser::Internals
       {
         result.Success = true;
       }
-      // 1b. For uncompressed .blend files, read the embedded RGBA preview directly (<2 ms)
+      // 1b. For .hdr / .exr files, decode and tone-map directly in-process and cache to PNG
+      else if (IsHDRIExtension(req.ModelPath) &&
+        DecodeHdriThumbnailToRgba(
+          req.ModelPath, finalPng, result.Width, result.Height, result.Rgba))
+      {
+        result.Success = true;
+        std::error_code szEc;
+        const auto sz = fs::file_size(finalPng, szEc);
+        if (!szEc)
+        {
+          this->CachedFileCount.fetch_add(1);
+          this->CachedBytes.fetch_add(sz);
+        }
+      }
+      // 1c. For uncompressed .blend files, read the embedded RGBA preview directly (<2 ms)
       else if (F3DBlenderBridge::IsBlendFile(req.ModelPath) &&
         F3DBlenderBridge::ExtractEmbeddedThumbnail(
           req.ModelPath, result.Width, result.Height, result.Rgba))
@@ -919,7 +1062,8 @@ struct F3DFileBrowser::Internals
       }
 
       const fs::path p = dirEntry.path();
-      if (!isDir && !this->ShowAllFiles && !IsSupported3DExtension(p))
+      const bool isHdri = !isDir && IsHDRIExtension(p);
+      if (!isDir && !this->ShowAllFiles && !IsSupported3DExtension(p) && !isHdri)
       {
         continue;
       }
@@ -929,6 +1073,7 @@ struct F3DFileBrowser::Internals
       e.NameUtf8 = PathToUtf8(p.filename());
       e.FullPathUtf8 = PathToUtf8(p);
       e.IsDirectory = isDir;
+      e.IsHdri = isHdri;
       if (!isDir)
       {
         e.FileSize = dirEntry.file_size(itemEc);
@@ -953,6 +1098,16 @@ struct F3DFileBrowser::Internals
         }
         return ToLowerAscii(a.NameUtf8) < ToLowerAscii(b.NameUtf8);
       });
+  }
+
+  bool IsPinnedHdri(const std::string& pathUtf8) const
+  {
+    return this->PinnedHdriKeys.find(NormalizeFavKey(pathUtf8)) != this->PinnedHdriKeys.end();
+  }
+
+  bool IsActiveHdri(const std::string& pathUtf8) const
+  {
+    return !this->ActiveHdriKey.empty() && NormalizeFavKey(pathUtf8) == this->ActiveHdriKey;
   }
 
   bool IsFavorite(const std::string& pathUtf8) const
@@ -1103,6 +1258,8 @@ struct F3DFileBrowser::Internals
   float ThumbSize = 96.f;
   float FavSplitHeight = 140.f;
 
+  std::string ActiveHdriKey;
+  std::unordered_set<std::string> PinnedHdriKeys;
   std::vector<std::string> Favorites;
 
   // Dragging a folder from the browser onto the main 3D viewport
@@ -1213,10 +1370,33 @@ bool F3DFileBrowser::IsDockedRight() const
 }
 
 //----------------------------------------------------------------------------
-std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double backdropColor[3],
-  double backdropOpacity, double fontScale, bool suppressHotkeys)
+void F3DFileBrowser::SetPinnedHDRIs(
+  const std::vector<std::string>& pinnedPaths, const std::string& activeHdriPath)
 {
+  this->Pimpl->PinnedHdriKeys.clear();
+  for (const std::string& p : pinnedPaths)
+  {
+    this->Pimpl->PinnedHdriKeys.insert(NormalizeFavKey(p));
+  }
+  this->Pimpl->ActiveHdriKey = activeHdriPath.empty() ? "" : NormalizeFavKey(activeHdriPath);
+}
+
+//----------------------------------------------------------------------------
+std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double backdropColor[3],
+  double backdropOpacity, double fontScale, bool suppressHotkeys, std::string* outPinTogglePath,
+  bool* outIsHdri)
+{
+  if (outPinTogglePath)
+  {
+    outPinTogglePath->clear();
+  }
+  if (outIsHdri)
+  {
+    *outIsHdri = false;
+  }
   std::string fileToLoad;
+  bool fileToLoadIsHdri = false;
+  std::string pendingPinToggle;
 
   // Never render the interactive browser into offscreen screenshots / thumbnails
   if (!renWin || renWin->GetOffScreenRendering())
@@ -1735,6 +1915,60 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
               ImGui::SetTooltip("%s\n(Drag onto viewport to load folder)", e.NameUtf8.c_str());
             }
           }
+          else if (e.IsHdri)
+          {
+            const float rowW = ImGui::GetContentRegionAvail().x;
+            const float rowH = ImGui::GetFrameHeight();
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            const ImVec2 rowMax(rowMin.x + rowW, rowMin.y + rowH);
+            const float pinW = rowH;
+            const ImVec2 pinMin(rowMax.x - pinW, rowMin.y);
+            const ImVec2 pinMax(rowMax.x, rowMax.y);
+            const bool rowHovered = ImGui::IsMouseHoveringRect(rowMin, rowMax);
+            const bool pinHovered = ImGui::IsMouseHoveringRect(pinMin, pinMax);
+            const bool isPinned = this->Pimpl->IsPinnedHdri(e.FullPathUtf8);
+            const bool isHdriActive = this->Pimpl->IsActiveHdri(e.FullPathUtf8);
+
+            const bool clicked = ImGui::Selectable(e.NameUtf8.c_str(), isHdriActive, 0,
+              ImVec2(std::max(24.f, rowW - pinW - 2.f), rowH));
+            const bool itemHovered = ImGui::IsItemHovered();
+            if (rowHovered || itemHovered)
+            {
+              anyItemHovered = true;
+            }
+
+            if (rowHovered || isPinned)
+            {
+              const ImVec2 pCenter((pinMin.x + pinMax.x) * 0.5f, (pinMin.y + pinMax.y) * 0.5f);
+              const ImU32 pCol = isPinned
+                ? (pinHovered ? IM_COL32(130, 220, 255, 255) : IM_COL32(72, 190, 248, 255))
+                : (pinHovered ? IM_COL32(130, 220, 255, 255) : IM_COL32(195, 200, 215, 215));
+              DrawPinIcon(drawList, pCenter, rowH * 0.64f, pCol, isPinned);
+              if (pinHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+              {
+                pendingPinToggle = e.FullPathUtf8;
+                this->Pimpl->HeartClickConsumed = true;
+              }
+            }
+
+            if (clicked && !pinHovered && !this->Pimpl->HeartClickConsumed)
+            {
+              fileToLoad = e.FullPathUtf8;
+              fileToLoadIsHdri = true;
+            }
+
+            if (pinHovered)
+            {
+              ImGui::SetTooltip(isPinned ? "Unpin HDRI from group"
+                                         : "Pin HDRI (load & add to Shift+Left/Right group)");
+            }
+            else if (itemHovered)
+            {
+              ImGui::SetTooltip(
+                "%s\n(Click to load HDRI - Pin to add to Shift+Left/Right group)",
+                e.NameUtf8.c_str());
+            }
+          }
           else
           {
             if (ImGui::Selectable(e.NameUtf8.c_str(), isActive))
@@ -1742,6 +1976,7 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
               this->Pimpl->ActiveFilePath = e.FullPathUtf8;
               this->Pimpl->PendingBrowserLoad = true;
               fileToLoad = e.FullPathUtf8;
+              fileToLoadIsHdri = false;
             }
             if (ImGui::IsItemHovered())
             {
@@ -1829,6 +2064,8 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
           const ImVec2 heartMax(cardMax.x - 3.f, cardMin.y + 3.f + heartBox);
           const bool heartHovered = e.IsDirectory && ImGui::IsMouseHoveringRect(heartMin, heartMax);
           const bool isFav = e.IsDirectory && this->Pimpl->IsFavorite(e.FullPathUtf8);
+          const bool pinHovered = e.IsHdri && ImGui::IsMouseHoveringRect(heartMin, heartMax);
+          const bool isPinned = e.IsHdri && this->Pimpl->IsPinnedHdri(e.FullPathUtf8);
 
           const bool clicked = ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
           const bool hovered = ImGui::IsItemHovered();
@@ -1837,7 +2074,9 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
             anyItemHovered = true;
           }
           const bool visible = ImGui::IsRectVisible(cardMin, cardMax);
-          const bool isActive = (!e.IsDirectory && e.FullPathUtf8 == this->Pimpl->ActiveFilePath);
+          const bool isActive = (!e.IsDirectory &&
+            (e.IsHdri ? this->Pimpl->IsActiveHdri(e.FullPathUtf8)
+                      : (e.FullPathUtf8 == this->Pimpl->ActiveFilePath)));
 
           // Begin drag candidate on LMB press over a folder card (outside the heart icon)
           if (e.IsDirectory && hovered && !heartHovered &&
@@ -1911,6 +2150,19 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
                   ImVec2(imgMin.x + (thumbPx - tSz.x) * 0.5f, imgMin.y + (thumbPx - tSz.y) * 0.5f),
                   IM_COL32(170, 175, 190, 220), extLabel.c_str());
               }
+
+              // Top-right pin icon for HDRI files (on hover, or always when pinned)
+              if (e.IsHdri && (hovered || isPinned))
+              {
+                const ImVec2 pCenter(
+                  (heartMin.x + heartMax.x) * 0.5f, (heartMin.y + heartMax.y) * 0.5f);
+                drawList->AddCircleFilled(
+                  pCenter, heartBox * 0.48f, IM_COL32(22, 24, 30, 195), 16);
+                const ImU32 pCol = isPinned
+                  ? (pinHovered ? IM_COL32(130, 220, 255, 255) : IM_COL32(72, 190, 248, 255))
+                  : (pinHovered ? IM_COL32(130, 220, 255, 255) : IM_COL32(215, 220, 232, 235));
+                DrawPinIcon(drawList, pCenter, heartBox * 0.64f, pCol, isPinned);
+              }
             }
 
             // Clipped filename label under thumbnail
@@ -1925,11 +2177,22 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
           {
             ImGui::SetTooltip(isFav ? "Remove from Favorites" : "Add to Favorites");
           }
+          else if (pinHovered)
+          {
+            ImGui::SetTooltip(isPinned ? "Unpin HDRI from group"
+                                       : "Pin HDRI (load & add to Shift+Left/Right group)");
+          }
           else if (hovered && !this->Pimpl->FolderDragging)
           {
             if (e.IsDirectory)
             {
               ImGui::SetTooltip("%s\n(Drag onto viewport to load folder)", e.NameUtf8.c_str());
+            }
+            else if (e.IsHdri)
+            {
+              ImGui::SetTooltip(
+                "%s\n(Click to load HDRI - Pin to add to Shift+Left/Right group)",
+                e.NameUtf8.c_str());
             }
             else
             {
@@ -1942,6 +2205,11 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
             pendingFavToggle = e.FullPathUtf8;
             this->Pimpl->HeartClickConsumed = true;
           }
+          else if (e.IsHdri && pinHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+          {
+            pendingPinToggle = e.FullPathUtf8;
+            this->Pimpl->HeartClickConsumed = true;
+          }
           else if (clicked)
           {
             if (e.IsDirectory)
@@ -1951,11 +2219,20 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
                 pendingDirNav = e.FullPath;
               }
             }
+            else if (e.IsHdri)
+            {
+              if (!pinHovered && !this->Pimpl->HeartClickConsumed)
+              {
+                fileToLoad = e.FullPathUtf8;
+                fileToLoadIsHdri = true;
+              }
+            }
             else
             {
               this->Pimpl->ActiveFilePath = e.FullPathUtf8;
               this->Pimpl->PendingBrowserLoad = true;
               fileToLoad = e.FullPathUtf8;
+              fileToLoadIsHdri = false;
             }
           }
 
@@ -2140,5 +2417,13 @@ std::string F3DFileBrowser::Render(vtkOpenGLRenderWindow* renWin, const double b
   ImGui::PopStyleColor(6);
   ImGui::PopStyleVar(2);
 
+  if (outPinTogglePath && !pendingPinToggle.empty())
+  {
+    *outPinTogglePath = pendingPinToggle;
+  }
+  if (outIsHdri)
+  {
+    *outIsHdri = fileToLoadIsHdri;
+  }
   return fileToLoad;
 }

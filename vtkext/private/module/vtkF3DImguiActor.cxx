@@ -852,6 +852,81 @@ void vtkF3DImguiActor::RenderDropZone()
   }
 }
 
+namespace
+{
+ImVec2 CalcInteractiveTopBarSize(const std::string& text, const ImGuiStyle& style)
+{
+  const ImVec2 textSize = ImGui::CalcTextSize(text.c_str());
+  const float btnSize = ImGui::GetTextLineHeight() + 2.f;
+  constexpr float gap = 4.f;
+  constexpr float clearGap = 2.f;
+  // [ < ] gap text gap [ > ] clearGap [ X ]
+  const float w = 2.f * style.WindowPadding.x + btnSize + gap + textSize.x + gap + btnSize +
+    clearGap + btnSize + 4.f;
+  const float h = std::max(textSize.y, btnSize) + 2.f * style.WindowPadding.y + 2.f;
+  return ImVec2(w, h);
+}
+
+void DrawInteractiveTopBarContent(const std::string& label, const char* idPrefix,
+  const char* prevCmd, const char* prevTip, const char* nextCmd, const char* nextTip,
+  const char* clearCmd, const char* clearTip)
+{
+  const float btnSize = ImGui::GetTextLineHeight() + 2.f;
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, 0.f));
+  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.f);
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.f, 1.f, 1.f, 0.08f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.f, 1.f, 1.f, 0.24f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1.f, 1.f, 1.f, 0.36f));
+
+  const std::string prevId = std::string("<##prev_") + idPrefix;
+  if (ImGui::Button(prevId.c_str(), ImVec2(btnSize, btnSize)))
+  {
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(prevCmd));
+  }
+  if (ImGui::IsItemHovered())
+  {
+    ImGui::SetTooltip("%s", prevTip);
+  }
+
+  ImGui::SameLine(0.f, 4.f);
+  const float baseY = ImGui::GetCursorPosY();
+  ImGui::SetCursorPosY(baseY + 1.f);
+  ImGui::TextUnformatted(label.c_str());
+
+  ImGui::SameLine(0.f, 4.f);
+  ImGui::SetCursorPosY(baseY);
+  const std::string nextId = std::string(">##next_") + idPrefix;
+  if (ImGui::Button(nextId.c_str(), ImVec2(btnSize, btnSize)))
+  {
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(nextCmd));
+  }
+  if (ImGui::IsItemHovered())
+  {
+    ImGui::SetTooltip("%s", nextTip);
+  }
+
+  ImGui::SameLine(0.f, 2.f);
+  ImGui::SetCursorPosY(baseY);
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.25f, 0.28f, 0.80f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.95f, 0.20f, 0.24f, 0.95f));
+  const std::string clearId = std::string("X##clear_") + idPrefix;
+  if (ImGui::Button(clearId.c_str(), ImVec2(btnSize, btnSize)))
+  {
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(clearCmd));
+  }
+  if (ImGui::IsItemHovered())
+  {
+    ImGui::SetTooltip("%s", clearTip);
+  }
+
+  ImGui::PopStyleColor(5);
+  ImGui::PopStyleVar(2);
+}
+}
+
 //----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderFileName()
 {
@@ -860,30 +935,35 @@ void vtkF3DImguiActor::RenderFileName()
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
 
     constexpr float margin = F3DStyle::GetDefaultMargin();
-    ImVec2 winSize = ImGui::CalcTextSize(this->FileName.c_str());
-    winSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
-    winSize.y += 2.f * ImGui::GetStyle().WindowPadding.y;
+    ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 winSize = ::CalcInteractiveTopBarSize(this->FileName, style);
 
     // Adjust position if HDRIFileName is also visible
     float totalWidth = winSize.x;
     if (this->HDRIFileNameVisible && !this->HDRIFileName.empty())
     {
-      ImVec2 hdriWinSize = ImGui::CalcTextSize(this->HDRIFileName.c_str());
-      hdriWinSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
-      totalWidth += hdriWinSize.x + ImGui::GetStyle().WindowPadding.x;
+      const std::string hdriDisplay = this->HDRIFileName + this->HDRIGroupSuffix;
+      const ImVec2 hdriWinSize = ::CalcInteractiveTopBarSize(hdriDisplay, style);
+      totalWidth += hdriWinSize.x + style.WindowPadding.x;
     }
 
-    ::SetupNextWindow(ImVec2(viewport->GetWorkCenter().x - 0.5f * totalWidth, margin), winSize);
-    ImGuiStyle& style = ImGui::GetStyle();
+    const float leftW = this->Pimpl->FileBrowser.GetOccupiedWidth();
+    const float rightW = this->Pimpl->FileBrowser.GetRightOccupiedWidth();
+    const float viewCenterX = leftW + 0.5f * std::max(0.f, viewport->WorkSize.x - leftW - rightW);
+    ::SetupNextWindow(ImVec2(viewCenterX - 0.5f * totalWidth, margin), winSize);
     style.Colors[ImGuiCol_WindowBg] = ImVec4(this->BackdropColor[0], this->BackdropColor[1],
       this->BackdropColor[2], this->BackdropOpacity);
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+      ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGui::Begin("FileName", nullptr, flags);
-    ImGui::TextUnformatted(this->FileName.c_str());
+    ::DrawInteractiveTopBarContent(this->FileName, "model",
+      "load_previous_file_group", "Previous model group (Up)",
+      "load_next_file_group", "Next model group (Down)",
+      "remove_file_groups", "Clear all model groups (Ctrl+Shift+W)");
     ImGui::End();
   }
 }
@@ -924,33 +1004,37 @@ void vtkF3DImguiActor::RenderHDRIFileName()
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
 
     constexpr float margin = F3DStyle::GetDefaultMargin();
-    ImVec2 winSize = ImGui::CalcTextSize(this->HDRIFileName.c_str());
-    winSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
-    winSize.y += 2.f * ImGui::GetStyle().WindowPadding.y;
+    ImGuiStyle& style = ImGui::GetStyle();
+    const std::string hdriDisplay = this->HDRIFileName + this->HDRIGroupSuffix;
+    const ImVec2 winSize = ::CalcInteractiveTopBarSize(hdriDisplay, style);
 
     // Adjust position if FileName is also visible
     float totalWidth = winSize.x;
     float winOffsetX = 0.f;
     if (this->FileNameVisible && !this->FileName.empty())
     {
-      ImVec2 fileWinSize = ImGui::CalcTextSize(this->FileName.c_str());
-      fileWinSize.x += 2.f * ImGui::GetStyle().WindowPadding.x;
-      totalWidth += fileWinSize.x + ImGui::GetStyle().WindowPadding.x;
-      winOffsetX = fileWinSize.x + ImGui::GetStyle().WindowPadding.x;
+      const ImVec2 fileWinSize = ::CalcInteractiveTopBarSize(this->FileName, style);
+      totalWidth += fileWinSize.x + style.WindowPadding.x;
+      winOffsetX = fileWinSize.x + style.WindowPadding.x;
     }
 
-    ::SetupNextWindow(
-      ImVec2(viewport->GetWorkCenter().x - 0.5f * totalWidth + winOffsetX, margin), winSize);
-    ImGuiStyle& style = ImGui::GetStyle();
+    const float leftW = this->Pimpl->FileBrowser.GetOccupiedWidth();
+    const float rightW = this->Pimpl->FileBrowser.GetRightOccupiedWidth();
+    const float viewCenterX = leftW + 0.5f * std::max(0.f, viewport->WorkSize.x - leftW - rightW);
+    ::SetupNextWindow(ImVec2(viewCenterX - 0.5f * totalWidth + winOffsetX, margin), winSize);
     style.Colors[ImGuiCol_WindowBg] = ImVec4(this->BackdropColor[0], this->BackdropColor[1],
       this->BackdropColor[2], this->BackdropOpacity);
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+      ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGui::Begin("HDRIFileName", nullptr, flags);
-    ImGui::TextUnformatted(this->HDRIFileName.c_str());
+    ::DrawInteractiveTopBarContent(hdriDisplay, "hdri",
+      "load_previous_hdri", "Previous pinned HDRI (Shift+Left)",
+      "load_next_hdri", "Next pinned HDRI (Shift+Right)",
+      "clear_hdri_group", "Clear pinned HDRIs & revert to default");
     ImGui::End();
   }
 }
@@ -1679,18 +1763,30 @@ void vtkF3DImguiActor::SetQuickSliderValues(
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DImguiActor::SetPinnedHDRIs(const std::vector<std::string>& pinnedPaths,
+  int currentIndex, const std::string& activeHdriPath)
+{
+  this->Pimpl->FileBrowser.SetPinnedHDRIs(pinnedPaths, activeHdriPath);
+  if (!pinnedPaths.empty() && currentIndex >= 0 &&
+    currentIndex < static_cast<int>(pinnedPaths.size()))
+  {
+    this->HDRIGroupSuffix =
+      " (" + std::to_string(currentIndex + 1) + "/" + std::to_string(pinnedPaths.size()) + ")";
+  }
+  else
+  {
+    this->HDRIGroupSuffix.clear();
+  }
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
 {
-  const std::string selectedFile = this->Pimpl->FileBrowser.Render(renWin,
-    this->BackdropColor.data(), this->BackdropOpacity, this->FontScale,
-    this->Pimpl->CommandPalette.IsOpen());
-  if (!selectedFile.empty())
+  auto escapeCmdPath = [](const std::string& raw) -> std::string
   {
-    // Queue file/folder loading via TriggerEvent (CommandBuffer) so interactor_impl::EventLoop
-    // executes add_files on the next tick, safely outside ImGui::NewFrame() and renWin->Render().
     std::string escaped;
-    escaped.reserve(selectedFile.size() + 8);
-    for (const char c : selectedFile)
+    escaped.reserve(raw.size() + 8);
+    for (const char c : raw)
     {
       if (c == '\\' || c == '"')
       {
@@ -1698,7 +1794,27 @@ void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
       }
       escaped.push_back(c);
     }
-    const std::string command = "add_files \"" + escaped + "\"";
+    return escaped;
+  };
+
+  std::string pinTogglePath;
+  bool isHdri = false;
+  const std::string selectedFile = this->Pimpl->FileBrowser.Render(renWin,
+    this->BackdropColor.data(), this->BackdropOpacity, this->FontScale,
+    this->Pimpl->CommandPalette.IsOpen(), &pinTogglePath, &isHdri);
+
+  if (!pinTogglePath.empty())
+  {
+    const std::string command = "toggle_pin_hdri \"" + escapeCmdPath(pinTogglePath) + "\"";
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
+  }
+  else if (!selectedFile.empty())
+  {
+    // Queue file/folder/HDRI loading via TriggerEvent (CommandBuffer) so interactor_impl::EventLoop
+    // executes safely outside ImGui::NewFrame() and renWin->Render().
+    const std::string command =
+      (isHdri ? "set_hdri \"" : "add_files \"") + escapeCmdPath(selectedFile) + "\"";
     vtkOutputWindow::GetInstance()->InvokeEvent(
       vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
   }

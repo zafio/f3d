@@ -914,6 +914,11 @@ void window_impl::UpdateDynamicOptions()
   {
     renderer->ConfigureCommandPalette(this->Internals->Interactor->BuildCommandPaletteEntries());
   }
+
+  if (this->Internals->Interactor)
+  {
+    this->Internals->Interactor->SyncHDRIState();
+  }
 }
 
 //----------------------------------------------------------------------------

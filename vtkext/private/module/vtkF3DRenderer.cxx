@@ -1456,6 +1456,10 @@ void vtkF3DRenderer::SetHDRIFile(const std::optional<fs::path>& hdriFile)
   if (this->HDRIFile != hdriFileStr)
   {
     this->HDRIFile = hdriFileStr;
+    if (this->HDRIFile.empty())
+    {
+      this->UIActor->SetHDRIFileName("");
+    }
 
     this->TextActorsConfigured = false;
     this->RenderPassesConfigured = false;
@@ -1616,6 +1620,7 @@ void vtkF3DRenderer::ConfigureHDRIReader()
     if (!this->HDRIReader)
     {
       // No HDRI set, use default
+      this->UIActor->SetHDRIFileName("");
 #if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 5, 20251016)
       this->HDRIReader = vtkSmartPointer<vtkHDRReader>::New();
       vtkNew<vtkMemoryResourceStream> stream;
@@ -4719,6 +4724,13 @@ void vtkF3DRenderer::SetQuickSliderValues(
   double lineWidth, double backgroundValue, double edgeColorValue)
 {
   this->UIActor->SetQuickSliderValues(lineWidth, backgroundValue, edgeColorValue);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetPinnedHDRIs(const std::vector<std::string>& pinnedPaths, int currentIndex,
+  const std::string& activeHdriPath)
+{
+  this->UIActor->SetPinnedHDRIs(pinnedPaths, currentIndex, activeHdriPath);
 }
 
 //----------------------------------------------------------------------------

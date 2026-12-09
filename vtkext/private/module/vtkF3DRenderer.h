@@ -661,6 +661,12 @@ public:
   void SetQuickSliderValues(double lineWidth, double backgroundValue, double edgeColorValue);
 
   /**
+   * Sync pinned HDRI group state to the browser and top HDRI bar
+   */
+  void SetPinnedHDRIs(const std::vector<std::string>& pinnedPaths, int currentIndex,
+    const std::string& activeHdriPath);
+
+  /**
    * Set the UI delta time (time between frame being rendered) in seconds
    */
   void SetUIDeltaTime(double time);

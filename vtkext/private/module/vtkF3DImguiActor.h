@@ -61,6 +61,12 @@ public:
    */
   void SetQuickSliderValues(double lineWidth, double backgroundValue, double edgeColorValue) override;
 
+  /**
+   * Sync pinned HDRI group state to the file browser and top HDRI bar
+   */
+  void SetPinnedHDRIs(const std::vector<std::string>& pinnedPaths, int currentIndex,
+    const std::string& activeHdriPath) override;
+
 protected:
   vtkF3DImguiActor();
   ~vtkF3DImguiActor() override;
