@@ -47,6 +47,13 @@
     "show_edges": {
       "type": "bool"
     },
+    "wireframe": {
+      "type": "bool",
+      "default_value": "false"
+    },
+    "edge_color": {
+      "type": "color"
+    },
     "line_width": {
       "type": "double",
       "domain": {

@@ -278,6 +278,7 @@ void vtkF3DRenderer::ReleaseGraphicsResources(vtkWindow* w)
 void vtkF3DRenderer::Initialize()
 {
   this->OriginalLightIntensities.clear();
+  this->SavedWireframeProps.clear();
   this->RemoveAllViewProps();
   this->RemoveAllLights();
 
@@ -2455,6 +2456,18 @@ void vtkF3DRenderer::ShowEdge(const std::optional<bool>& show)
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DRenderer::SetWireframe(bool enable)
+{
+  if (this->Wireframe != enable)
+  {
+    this->Wireframe = enable;
+    this->ActorsPropertiesConfigured = false;
+    this->CheatSheetConfigured = false;
+    this->InvokeEvent(vtkF3DUserEvents::InvalidateHistoryEvent);
+  }
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DRenderer::SetUseOrthographicProjection(const std::optional<bool>& use)
 {
   // if the internal state is already the same as the target state there's nothing to do
@@ -2909,6 +2922,7 @@ void vtkF3DRenderer::CreateCacheDirectory()
 //----------------------------------------------------------------------------
 void vtkF3DRenderer::SetImporter(vtkF3DMetaImporter* importer)
 {
+  this->SavedWireframeProps.clear();
   this->Importer = importer;
 }
 
@@ -2970,6 +2984,17 @@ void vtkF3DRenderer::SetSurfaceColor(const std::optional<std::vector<double>>& c
   {
     this->SurfaceColor = color;
     this->ActorsPropertiesConfigured = false;
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetEdgeColor(const std::optional<std::vector<double>>& color)
+{
+  if (this->EdgeColor != color)
+  {
+    this->EdgeColor = color;
+    this->ActorsPropertiesConfigured = false;
+    this->InvokeEvent(vtkF3DUserEvents::InvalidateHistoryEvent);
   }
 }
 
@@ -3136,12 +3161,38 @@ void vtkF3DRenderer::ConfigureActorsProperties()
     }
   }
 
+  const auto restoreWireframeOverride = [&](vtkActor* actor)
+  {
+    auto it = this->SavedWireframeProps.find(actor);
+    if (it != this->SavedWireframeProps.end())
+    {
+      vtkProperty* prop = actor->GetProperty();
+      prop->SetColor(it->second.Color[0], it->second.Color[1], it->second.Color[2]);
+      prop->SetLighting(it->second.Lighting);
+      prop->SetBaseColorTexture(it->second.BaseColorTexture);
+      this->SavedWireframeProps.erase(it);
+    }
+  };
+
   for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
   {
+    if (!this->Wireframe || !this->EdgeColor.has_value())
+    {
+      restoreWireframeOverride(coloring.Actor);
+      restoreWireframeOverride(coloring.OriginalActor);
+    }
+
     if (this->EdgeVisible.has_value())
     {
       coloring.Actor->GetProperty()->SetEdgeVisibility(this->EdgeVisible.value());
       coloring.OriginalActor->GetProperty()->SetEdgeVisibility(this->EdgeVisible.value());
+    }
+    if (this->EdgeColor.has_value())
+    {
+      assert(this->EdgeColor->size() == 3);
+      const double* ec = this->EdgeColor->data();
+      coloring.Actor->GetProperty()->SetEdgeColor(ec[0], ec[1], ec[2]);
+      coloring.OriginalActor->GetProperty()->SetEdgeColor(ec[0], ec[1], ec[2]);
     }
 
     if (this->LineWidth.has_value())
@@ -3333,6 +3384,36 @@ void vtkF3DRenderer::ConfigureActorsProperties()
       coloring.OriginalActor->GetPropertyKeys()->Set(vtkShadowMapPass::RECEIVER(), 0);
     }
 #endif
+
+    const auto applyRepresentation = [&](vtkActor* actor)
+    {
+      vtkProperty* prop = actor->GetProperty();
+      if (this->Wireframe)
+      {
+        prop->SetRepresentationToWireframe();
+        if (this->EdgeColor.has_value())
+        {
+          if (this->SavedWireframeProps.find(actor) == this->SavedWireframeProps.end())
+          {
+            SavedWireframeProperty saved;
+            prop->GetColor(saved.Color);
+            saved.Lighting = prop->GetLighting();
+            saved.BaseColorTexture = prop->GetTexture("albedoTex");
+            this->SavedWireframeProps[actor] = saved;
+          }
+          const double* ec = this->EdgeColor->data();
+          prop->SetLighting(false);
+          prop->SetBaseColorTexture(nullptr);
+          prop->SetColor(ec[0], ec[1], ec[2]);
+        }
+      }
+      else
+      {
+        prop->SetRepresentationToSurface();
+      }
+    };
+    applyRepresentation(coloring.Actor);
+    applyRepresentation(coloring.OriginalActor);
   }
 
   for (const auto& sprites : this->Importer->GetPointSpritesActorsAndMappers())
@@ -4619,6 +4700,25 @@ void vtkF3DRenderer::ConfigureCommandPalette(
 void vtkF3DRenderer::SetCommandPaletteConfigured(bool flag)
 {
   this->CommandPaletteConfigured = flag;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ToggleLineWidthSlider()
+{
+  this->UIActor->ToggleLineWidthSlider();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ToggleColorSliders()
+{
+  this->UIActor->ToggleColorSliders();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetQuickSliderValues(
+  double lineWidth, double backgroundValue, double edgeColorValue)
+{
+  this->UIActor->SetQuickSliderValues(lineWidth, backgroundValue, edgeColorValue);
 }
 
 //----------------------------------------------------------------------------

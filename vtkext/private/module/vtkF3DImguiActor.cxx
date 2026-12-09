@@ -3,6 +3,7 @@
 #include "F3DDefaultLogo.h"
 #include "F3DFontBuffer.h"
 #include "F3DCommandPalette.h"
+#include "F3DQuickSliders.h"
 #include "F3DFileBrowser.h"
 #include "F3DStyle.h"
 #include "F3DUtils.h"
@@ -440,6 +441,7 @@ struct vtkF3DImguiActor::Internals
   std::string ClipboardText;
   F3DFileBrowser FileBrowser;
   F3DCommandPalette CommandPalette;
+  F3DQuickSliders QuickSliders;
 };
 
 namespace
@@ -1658,6 +1660,25 @@ void vtkF3DImguiActor::SetCommandPaletteEntries(
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DImguiActor::ToggleLineWidthSlider()
+{
+  this->Pimpl->QuickSliders.ToggleLineWidth();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::ToggleColorSliders()
+{
+  this->Pimpl->QuickSliders.ToggleColors();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::SetQuickSliderValues(
+  double lineWidth, double backgroundValue, double edgeColorValue)
+{
+  this->Pimpl->QuickSliders.SetValues(lineWidth, backgroundValue, edgeColorValue);
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
 {
   const std::string selectedFile = this->Pimpl->FileBrowser.Render(renWin,
@@ -1678,6 +1699,19 @@ void vtkF3DImguiActor::RenderFileBrowser(vtkOpenGLRenderWindow* renWin)
       escaped.push_back(c);
     }
     const std::string command = "add_files \"" + escaped + "\"";
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderQuickSliders(vtkOpenGLRenderWindow* renWin)
+{
+  const std::string command = this->Pimpl->QuickSliders.Render(renWin, this->BackdropColor.data(),
+    this->BackdropOpacity, this->FontScale, this->Pimpl->FileBrowser.GetOccupiedWidth(),
+    this->Pimpl->FileBrowser.GetRightOccupiedWidth());
+  if (!command.empty())
+  {
     vtkOutputWindow::GetInstance()->InvokeEvent(
       vtkF3DUserEvents::TriggerEvent, const_cast<char*>(command.c_str()));
   }

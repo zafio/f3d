@@ -333,6 +333,8 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
     this->RenderNotifications(currentTime);
   }
 
+  this->RenderQuickSliders(renWin);
+
   this->RenderCommandPalette();
 
   this->EndFrame(renWin);

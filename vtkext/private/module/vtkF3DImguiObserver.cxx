@@ -15,6 +15,13 @@
 #include <limits>
 #include <unordered_map>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 namespace
 {
 ImGuiKey GetImGuiKeyFromKeySym(std::string_view&& keySym)
@@ -402,5 +409,9 @@ void vtkF3DImguiObserver::UpdateModifiers(vtkRenderWindowInteractor* interactor)
   io.AddKeyEvent(ImGuiMod_Ctrl, interactor->GetControlKey() == 1);
 #endif
   io.AddKeyEvent(ImGuiMod_Shift, interactor->GetShiftKey() == 1);
-  io.AddKeyEvent(ImGuiMod_Alt, interactor->GetAltKey() == 1);
+  bool altDown = interactor->GetAltKey() == 1;
+#ifdef _WIN32
+  altDown = altDown || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+#endif
+  io.AddKeyEvent(ImGuiMod_Alt, altDown);
 }

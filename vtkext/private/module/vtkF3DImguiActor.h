@@ -46,6 +46,21 @@ public:
    */
   void SetCommandPaletteEntries(const std::vector<CommandPaletteEntry>& entries) override;
 
+  /**
+   * Toggle bottom Line Width (Ctrl+E) slider popup
+   */
+  void ToggleLineWidthSlider() override;
+
+  /**
+   * Toggle bottom Background & Edge Color (Ctrl+B) slider popup
+   */
+  void ToggleColorSliders() override;
+
+  /**
+   * Push current option values to the quick slider popups
+   */
+  void SetQuickSliderValues(double lineWidth, double backgroundValue, double edgeColorValue) override;
+
 protected:
   vtkF3DImguiActor();
   ~vtkF3DImguiActor() override;
@@ -84,6 +99,11 @@ private:
   /**
    * Render the central Ctrl+H command palette
    */
+  /**
+   * Render the bottom quick slider popups (Ctrl+E / Ctrl+B)
+   */
+  void RenderQuickSliders(vtkOpenGLRenderWindow* renWin) override;
+
   void RenderCommandPalette() override;
 
   /**

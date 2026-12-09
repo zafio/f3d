@@ -190,6 +190,27 @@ public:
   }
 
   /**
+   * Toggle bottom Line Width (Ctrl+E) slider popup
+   */
+  virtual void ToggleLineWidthSlider()
+  {
+  }
+
+  /**
+   * Toggle bottom Background & Edge Color (Ctrl+B) slider popup
+   */
+  virtual void ToggleColorSliders()
+  {
+  }
+
+  /**
+   * Push current option values to the quick slider popups
+   */
+  virtual void SetQuickSliderValues(double, double, double)
+  {
+  }
+
+  /**
    * Set the fps counter visibility
    * False by default
    */
@@ -344,6 +365,13 @@ protected:
    * Render the dockable directory browser with thumbnails
    */
   virtual void RenderFileBrowser(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
+   * Render the bottom quick slider popups (Ctrl+E / Ctrl+B)
+   */
+  virtual void RenderQuickSliders(vtkOpenGLRenderWindow*)
   {
   }
 

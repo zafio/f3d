@@ -49,6 +49,15 @@
 #include <fstream>
 #include <map>
 #include <unordered_set>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <mutex>
+#include <unordered_map>
+#endif
 #include <numeric>
 #include <regex>
 #include <vector>
@@ -195,6 +204,93 @@ namespace f3d::detail
 {
 using mod_t = interaction_bind_t::ModifierKeys;
 
+#ifdef _WIN32
+namespace
+{
+std::mutex gWin32AltHookMutex;
+std::unordered_map<HWND, WNDPROC> gWin32OrigWndProcs;
+
+bool IsSystemReservedAltKey(WPARAM vk)
+{
+  return vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_F4 || vk == VK_TAB ||
+    vk == VK_SPACE || vk == VK_ESCAPE || vk == VK_F10;
+}
+
+LRESULT CALLBACK F3DAltKeyWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+  WNDPROC origProc = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(gWin32AltHookMutex);
+    auto it = gWin32OrigWndProcs.find(hwnd);
+    if (it != gWin32OrigWndProcs.end())
+    {
+      origProc = it->second;
+    }
+  }
+  if (!origProc)
+  {
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+  }
+
+  if (msg == WM_NCDESTROY)
+  {
+    {
+      std::lock_guard<std::mutex> lock(gWin32AltHookMutex);
+      gWin32OrigWndProcs.erase(hwnd);
+    }
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origProc));
+    return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+  }
+
+  // Forward Alt+<key> (such as Alt+E) to VTK's WM_KEYDOWN/WM_KEYUP handler so Alt hotkeys work
+  // reliably on Windows without triggering a system menu beep.
+  if (msg == WM_SYSKEYDOWN && !IsSystemReservedAltKey(wParam))
+  {
+    return CallWindowProcW(origProc, hwnd, WM_KEYDOWN, wParam, lParam);
+  }
+  if (msg == WM_SYSKEYUP && !IsSystemReservedAltKey(wParam))
+  {
+    return CallWindowProcW(origProc, hwnd, WM_KEYUP, wParam, lParam);
+  }
+  if (msg == WM_SYSCHAR && wParam != VK_SPACE)
+  {
+    return 0;
+  }
+
+  return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+}
+
+void EnsureWin32AltKeyHook(vtkRenderWindow* renWin)
+{
+  if (!renWin)
+  {
+    return;
+  }
+  HWND hwnd = static_cast<HWND>(renWin->GetGenericWindowId());
+  if (!hwnd || !IsWindow(hwnd))
+  {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(gWin32AltHookMutex);
+  if (gWin32OrigWndProcs.find(hwnd) != gWin32OrigWndProcs.end())
+  {
+    return;
+  }
+  LONG_PTR current = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+  if (current == reinterpret_cast<LONG_PTR>(F3DAltKeyWndProc))
+  {
+    return;
+  }
+  WNDPROC orig = reinterpret_cast<WNDPROC>(
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(F3DAltKeyWndProc)));
+  if (orig)
+  {
+    gWin32OrigWndProcs[hwnd] = orig;
+  }
+}
+}
+#endif
+
 class interactor_impl::internals
 {
 public:
@@ -245,6 +341,9 @@ public:
     this->VTKInteractor->SetRenderWindow(this->Window.GetRenderWindow());
     this->VTKInteractor->SetInteractorStyle(this->Style);
     this->VTKInteractor->Initialize();
+#ifdef _WIN32
+    EnsureWin32AltKeyHook(this->Window.GetRenderWindow());
+#endif
 
     // Some implementation (e.g. macOS) in VTK set the window name during initialization
     // so we need to set the name right after initialization
@@ -636,22 +735,16 @@ public:
   //----------------------------------------------------------------------------
   void TriggerBinding(const std::string& interaction, const std::string& argsString)
   {
-    mod_t mod = mod_t::NONE;
     vtkRenderWindowInteractor* rwi = this->Style->GetInteractor();
     const bool shift = rwi->GetShiftKey() == 1;
     const bool ctrl = rwi->GetControlKey() == 1;
-    if (shift && ctrl)
-    {
-      mod = mod_t::CTRL_SHIFT;
-    }
-    else if (ctrl)
-    {
-      mod = mod_t::CTRL;
-    }
-    else if (shift)
-    {
-      mod = mod_t::SHIFT;
-    }
+    bool alt = rwi->GetAltKey() == 1;
+#ifdef _WIN32
+    alt = alt || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+#endif
+    const unsigned char modMask = static_cast<unsigned char>(
+      (ctrl ? 0x1 : 0x0) | (shift ? 0x2 : 0x0) | (alt ? 0x4 : 0x0));
+    const mod_t mod = static_cast<mod_t>(modMask);
 
     // Check for an interaction command with modifiers
     const interaction_bind_t bind = { mod, interaction };
@@ -717,6 +810,9 @@ public:
   //----------------------------------------------------------------------------
   bool StartEventLoop(double deltaTime)
   {
+#ifdef _WIN32
+    EnsureWin32AltKeyHook(this->Window.GetRenderWindow());
+#endif
     if (this->EventLoopObserverId != -1)
     {
       log::info("Interaction: event loop has already been started");
@@ -1781,6 +1877,56 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{
       "set_blender_path path", "set and save the path to blender.exe (or its folder)" });
 
+  this->addCommand(
+    "toggle_wireframe",
+    [&](const std::vector<std::string>& args)
+    {
+      if (args.size() > 1)
+      {
+        throw interactor::invalid_args_exception(
+          "Command: toggle_wireframe is expecting at most 1 argument");
+      }
+      if (args.empty())
+      {
+        this->Internals->Options.render.wireframe = !this->Internals->Options.render.wireframe;
+      }
+      else
+      {
+        this->Internals->Options.render.wireframe = options::parse<bool>(args[0]);
+      }
+      this->Internals->Window.UpdateDynamicOptions();
+    },
+    command_documentation_t{
+      "toggle_wireframe [true|false]", "toggle or set wireframe rendering mode" });
+
+#if F3D_MODULE_UI
+  this->addCommand(
+    "toggle_line_width_slider",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "toggle_line_width_slider");
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->ToggleLineWidthSlider();
+      }
+    },
+    command_documentation_t{
+      "toggle_line_width_slider", "toggle bottom slider popup for render.line_width" });
+
+  this->addCommand(
+    "toggle_color_sliders",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "toggle_color_sliders");
+      if (vtkF3DRenderer* ren = this->Internals->Window.GetRenderer())
+      {
+        ren->ToggleColorSliders();
+      }
+    },
+    command_documentation_t{
+      "toggle_color_sliders", "toggle bottom sliders popup for background value and edge color" });
+#endif
+
   return *this;
 }
 
@@ -2011,6 +2157,11 @@ interactor& interactor_impl::initBindings()
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "A"}, .Commands = {"cycle render.effect.antialiasing.mode"},.Group = "Scene", .DocCallback = std::bind(docStr, "Anti-aliasing", std::cref(opts.render.effect.antialiasing.mode)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "T"}, .Commands = {"toggle render.effect.tone_mapping"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle tone mapping", std::cref(opts.render.effect.tone_mapping)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "E"}, .Commands = {"toggle render.show_edges"},.Group = "Scene", .DocCallback = std::bind(docTglOpt, "Toggle edges display", std::cref(opts.render.show_edges)), .Type = f3d::interactor::BindingType::TOGGLE});
+  this->addBinding(BindingParam{.Bind = {mod_t::ALT, "E"}, .Commands = {"toggle_wireframe"}, .Group = "Scene", .DocCallback = std::bind(docTgl, "Wireframe", std::cref(opts.render.wireframe)), .Type = f3d::interactor::BindingType::TOGGLE});
+#if F3D_MODULE_UI
+  this->addBinding(BindingParam{.Bind = {mod_t::CTRL, "E"}, .Commands = {"toggle_line_width_slider"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Line width slider"), .Type = f3d::interactor::BindingType::OTHER, .Notify = false});
+  this->addBinding(BindingParam{.Bind = {mod_t::CTRL, "B"}, .Commands = {"toggle_color_sliders"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Background & edge color sliders"), .Type = f3d::interactor::BindingType::OTHER, .Notify = false});
+#endif
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "X"}, .Commands = {"toggle ui.axis"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle axes display", std::cref(opts.ui.axis)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "G"}, .Commands = {"toggle render.grid.enable"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle grid display", std::cref(opts.render.grid.enable)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::SHIFT, "X"}, .Commands = {"toggle render.axes_grid.enable"}, .Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle axes grid display", std::cref(opts.render.axes_grid.enable)), .Type = f3d::interactor::BindingType::TOGGLE});

@@ -93,17 +93,17 @@ std::string CapturePressedHotkey()
     if (ImGui::IsKeyPressed(entry.Key, false))
     {
       std::string prefix;
-      if (io.KeyCtrl && io.KeyShift)
+      if (io.KeyCtrl)
       {
-        prefix = "Ctrl+Shift+";
+        prefix += "Ctrl+";
       }
-      else if (io.KeyCtrl)
+      if (io.KeyShift)
       {
-        prefix = "Ctrl+";
+        prefix += "Shift+";
       }
-      else if (io.KeyShift)
+      if (io.KeyAlt)
       {
-        prefix = "Shift+";
+        prefix += "Alt+";
       }
       return prefix + entry.F3DName;
     }

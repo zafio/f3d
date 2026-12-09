@@ -111,7 +111,7 @@ set(classes
   )
 
 if (F3D_MODULE_UI)
-  set(classes ${classes} vtkF3DImguiActor vtkF3DImguiConsole vtkF3DImguiObserver F3DStyle F3DFileBrowser F3DCommandPalette)
+  set(classes ${classes} vtkF3DImguiActor vtkF3DImguiConsole vtkF3DImguiObserver F3DStyle F3DFileBrowser F3DCommandPalette F3DQuickSliders)
 endif ()
 
 if(WIN32)

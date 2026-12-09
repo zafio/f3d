@@ -136,6 +136,7 @@ public:
   void ShowGrid(bool show);
   void ShowAxesGrid(bool show);
   void ShowEdge(const std::optional<bool>& show);
+  void SetWireframe(bool enable);
   void ShowTimer(bool show);
   void ShowMetaData(bool show);
   void ShowFilename(bool show);
@@ -340,6 +341,11 @@ public:
    * Set the surface color on all actors
    */
   void SetSurfaceColor(const std::optional<std::vector<double>>& color);
+
+  /**
+   * Set the edge/wireframe color override on all actors
+   */
+  void SetEdgeColor(const std::optional<std::vector<double>>& color);
 
   /**
    * Set the emmissive factors on all actors
@@ -638,6 +644,21 @@ public:
    * Set the CommandPaletteConfigured flag to trigger a refresh on the next update.
    */
   void SetCommandPaletteConfigured(bool flag);
+
+  /**
+   * Toggle bottom Line Width (Ctrl+E) slider popup
+   */
+  void ToggleLineWidthSlider();
+
+  /**
+   * Toggle bottom Background & Edge Color (Ctrl+B) slider popup
+   */
+  void ToggleColorSliders();
+
+  /**
+   * Push current option values to the quick slider popups
+   */
+  void SetQuickSliderValues(double lineWidth, double backgroundValue, double edgeColorValue);
 
   /**
    * Set the UI delta time (time between frame being rendered) in seconds
@@ -942,6 +963,8 @@ private:
   bool AxisVisible = false;
   bool AxesGridVisible = false;
   std::optional<bool> EdgeVisible;
+  bool Wireframe = false;
+  std::optional<std::vector<double>> EdgeColor;
   bool TimerVisible = false;
   bool FilenameVisible = false;
   bool MetaDataVisible = false;
@@ -1007,6 +1030,14 @@ private:
 
   double LightIntensity = 1.0;
   std::map<vtkLight*, double> OriginalLightIntensities;
+
+  struct SavedWireframeProperty
+  {
+    double Color[3] = { 1.0, 1.0, 1.0 };
+    bool Lighting = true;
+    vtkSmartPointer<vtkTexture> BaseColorTexture;
+  };
+  std::map<vtkActor*, SavedWireframeProperty> SavedWireframeProps;
 
   std::string CurrentGridInfo;
   std::string GridInfo;

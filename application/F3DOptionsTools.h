@@ -111,6 +111,7 @@ static inline const std::map<std::string_view, std::string_view> LibOptionsNames
   { "colormap-discretization", "model.scivis.discretization" },
   { "display-depth", "render.effect.display_depth" },
   { "dpi-aware", "ui.dpi_aware" },
+  { "edge-color", "render.edge_color" },
   { "edges", "render.show_edges" },
   { "emissive-factor", "model.emissive.factor" },
   { "filename", "ui.filename" },
@@ -172,6 +173,7 @@ static inline const std::map<std::string_view, std::string_view> LibOptionsNames
   { "volume-opacity-map", "model.scivis.opacity_map" },
   { "x-color", "ui.x_color" },
   { "y-color", "ui.y_color" },
+  { "wireframe", "render.wireframe" },
   { "z-color", "ui.z_color" },
 };
 

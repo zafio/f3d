@@ -25,11 +25,15 @@ struct interaction_bind_t
    */
   enum class ModifierKeys : unsigned char
   {
-    ANY = 0x80,      // 10000000
-    NONE = 0x0,      // 00000000
-    CTRL = 0x1,      // 00000001
-    SHIFT = 0x2,     // 00000010
-    CTRL_SHIFT = 0x3 // 00000011
+    ANY = 0x80,          // 10000000
+    NONE = 0x0,          // 00000000
+    CTRL = 0x1,          // 00000001
+    SHIFT = 0x2,         // 00000010
+    CTRL_SHIFT = 0x3,    // 00000011
+    ALT = 0x4,           // 00000100
+    CTRL_ALT = 0x5,      // 00000101
+    SHIFT_ALT = 0x6,     // 00000110
+    CTRL_SHIFT_ALT = 0x7 // 00000111
   };
 
   ModifierKeys mod = ModifierKeys::NONE;
@@ -497,6 +501,14 @@ inline std::string interaction_bind_t::format() const
 
   switch (this->mod)
   {
+    case ModifierKeys::CTRL_SHIFT_ALT:
+      return ctrlShiftMod + "Alt+" + this->inter;
+    case ModifierKeys::CTRL_ALT:
+      return ctrlMod + "Alt+" + this->inter;
+    case ModifierKeys::SHIFT_ALT:
+      return "Shift+Alt+" + this->inter;
+    case ModifierKeys::ALT:
+      return "Alt+" + this->inter;
     case ModifierKeys::CTRL_SHIFT:
       return ctrlShiftMod + this->inter;
     case ModifierKeys::CTRL:
@@ -525,7 +537,23 @@ inline interaction_bind_t interaction_bind_t::parse(std::string_view str)
     bind.inter = str.substr(plusIt + 1);
 
     std::string_view modStr = str.substr(0, plusIt);
-    if (modStr == "Ctrl+Shift")
+    if (modStr == "Ctrl+Shift+Alt" || modStr == "Ctrl+Alt+Shift")
+    {
+      bind.mod = ModifierKeys::CTRL_SHIFT_ALT;
+    }
+    else if (modStr == "Ctrl+Alt" || modStr == "Alt+Ctrl")
+    {
+      bind.mod = ModifierKeys::CTRL_ALT;
+    }
+    else if (modStr == "Shift+Alt" || modStr == "Alt+Shift")
+    {
+      bind.mod = ModifierKeys::SHIFT_ALT;
+    }
+    else if (modStr == "Alt")
+    {
+      bind.mod = ModifierKeys::ALT;
+    }
+    else if (modStr == "Ctrl+Shift")
     {
       bind.mod = ModifierKeys::CTRL_SHIFT;
     }

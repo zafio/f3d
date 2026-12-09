@@ -614,6 +614,8 @@ void window_impl::UpdateDynamicOptions()
   renderer->SetLineWidth(opt.render.line_width);
   renderer->SetPointSize(opt.render.point_size);
   renderer->ShowEdge(opt.render.show_edges);
+  renderer->SetWireframe(opt.render.wireframe);
+  renderer->SetEdgeColor(opt.render.edge_color);
   renderer->ShowTimer(opt.ui.fps);
   renderer->ShowFilename(opt.ui.filename);
   renderer->SetFilenameInfo(opt.ui.filename_info);
@@ -751,6 +753,19 @@ void window_impl::UpdateDynamicOptions()
   renderer->SetFinalShader(opt.render.effect.final_shader);
 
   renderer->SetBackground(opt.render.background.color.data());
+  {
+    const double lw = opt.render.line_width.value_or(1.0);
+    const double bgVal = (opt.render.background.color[0] + opt.render.background.color[1] +
+                           opt.render.background.color[2]) /
+      3.0;
+    double edgeVal = 0.0;
+    if (opt.render.edge_color.has_value())
+    {
+      const double* ec = opt.render.edge_color->data();
+      edgeVal = (ec[0] + ec[1] + ec[2]) / 3.0;
+    }
+    renderer->SetQuickSliderValues(lw, bgVal, edgeVal);
+  }
   renderer->SetUseBlurBackground(opt.render.background.skybox == "blurred");
   renderer->SetBlurCircleOfConfusionRadius(opt.render.background.blur_coc);
   renderer->SetLightIntensity(opt.render.light.intensity);
