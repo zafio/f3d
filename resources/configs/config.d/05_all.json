@@ -15,7 +15,8 @@
       "animation-progress": "advanced",
       "remove-empty-file-groups": false,
       "dpi-aware": false,
-      "notifications": true
+      "notifications": true,
+      "base-ior": 1.2
     }
   }
 ]

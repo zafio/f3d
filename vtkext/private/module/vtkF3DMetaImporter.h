@@ -84,8 +84,8 @@ public:
     {
       this->Actor->GetProperty()->SetPointSize(10.0);
       this->Actor->GetProperty()->SetLineWidth(1.0);
-      this->Actor->GetProperty()->SetRoughness(0.3);
-      this->Actor->GetProperty()->SetBaseIOR(1.5);
+      this->Actor->GetProperty()->SetRoughness(0.75);
+      this->Actor->GetProperty()->SetBaseIOR(1.2);
       this->Actor->GetProperty()->SetInterpolationToPBR();
       this->Actor->vtkProp3D::ShallowCopy(originalActor);
       this->Actor->SetMapper(this->Mapper);

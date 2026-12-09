@@ -521,6 +521,8 @@ bool vtkF3DMetaImporter::Update()
           actor->GetProperty()->SetSpecular(1.0);
           actor->GetProperty()->SetDiffuse(1.0);
           actor->GetProperty()->SetAmbient(0.0);
+          actor->GetProperty()->SetRoughness(0.75);
+          actor->GetProperty()->SetBaseIOR(1.2);
 
           if (diffuseTex)
           {
@@ -569,7 +571,7 @@ bool vtkF3DMetaImporter::Update()
         this->Renderer->AddActor(ngs.Actor);
         ngs.Actor->VisibilityOff();
         ngs.Actor->GetProperty()->SetInterpolationToPBR();
-        ngs.Actor->GetProperty()->SetRoughness(0.3);
+        ngs.Actor->GetProperty()->SetRoughness(0.75);
         ngs.Actor->GetProperty()->RenderLinesAsTubesOn();
       }
 
